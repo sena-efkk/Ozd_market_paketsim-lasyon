@@ -1,0 +1,259 @@
+package sim
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"marketpaket/internal/branchops"
+	"marketpaket/internal/domain"
+	"marketpaket/internal/store"
+)
+
+// World holds all mutable operational state.
+//
+// DETERMINISM RULE: every accessor that returns a collection returns it in a
+// fixed order, backed by an explicit slice. Go randomises map iteration on
+// purpose, so an optimizer looping over a map would produce a different answer
+// on every run even with a fixed seed -- and the failure is intermittent, which
+// makes it far worse than a crash. Nothing outside this file may iterate the
+// maps directly.
+//
+// CONCURRENCY RULE: the simulation loop is the only writer. Readers (HTTP
+// handlers, the WebSocket broadcaster) go through Snapshot, which copies under
+// the read lock.
+type World struct {
+	mu sync.RWMutex
+
+	branches    map[string]domain.Branch
+	branchIDs   []string // fixed order
+	queues      map[string]*branchops.Queue
+	couriers    map[string]*domain.Courier
+	courierIDs  []string // fixed order
+	orders      map[string]*domain.Order
+	orderIDs    []string // insertion order
+	assignments map[string]*domain.Assignment
+	decisions   map[string]*domain.Decision
+	decisionIDs []string
+}
+
+// NewWorld builds a world from the seed with no couriers or orders yet.
+func NewWorld(s *store.Seed) *World {
+	w := &World{
+		branches:    make(map[string]domain.Branch, len(s.Branches)),
+		queues:      make(map[string]*branchops.Queue, len(s.Branches)),
+		couriers:    make(map[string]*domain.Courier),
+		orders:      make(map[string]*domain.Order),
+		assignments: make(map[string]*domain.Assignment),
+		decisions:   make(map[string]*domain.Decision),
+	}
+	for _, b := range s.Branches {
+		w.branches[b.ID] = b
+		w.branchIDs = append(w.branchIDs, b.ID)
+		w.queues[b.ID] = branchops.NewQueue(b.Pickers)
+	}
+	return w
+}
+
+// --- branches -------------------------------------------------------------
+
+// Branches returns every branch in seed order.
+func (w *World) Branches() []domain.Branch {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	out := make([]domain.Branch, 0, len(w.branchIDs))
+	for _, id := range w.branchIDs {
+		out = append(out, w.branches[id])
+	}
+	return out
+}
+
+func (w *World) Branch(id string) (domain.Branch, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	b, ok := w.branches[id]
+	return b, ok
+}
+
+// Queue returns the picker queue for a branch. The caller must hold no lock;
+// Queue itself is only touched by the simulation loop and the optimizer, which
+// run in the same goroutine.
+func (w *World) Queue(branchID string) *branchops.Queue {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.queues[branchID]
+}
+
+// --- couriers -------------------------------------------------------------
+
+// AddCourier registers a courier. Panics on a duplicate id: a silently dropped
+// courier would quietly change every metric.
+func (w *World) AddCourier(c domain.Courier) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, exists := w.couriers[c.ID]; exists {
+		panic(fmt.Sprintf("sim: duplicate courier id %q", c.ID))
+	}
+	cp := c
+	w.couriers[c.ID] = &cp
+	w.courierIDs = append(w.courierIDs, c.ID)
+}
+
+// Couriers returns every courier in registration order.
+func (w *World) Couriers() []*domain.Courier {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	out := make([]*domain.Courier, 0, len(w.courierIDs))
+	for _, id := range w.courierIDs {
+		out = append(out, w.couriers[id])
+	}
+	return out
+}
+
+// AvailableCouriers returns couriers that can take work at now, in fixed order.
+func (w *World) AvailableCouriers(now time.Time) []*domain.Courier {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	var out []*domain.Courier
+	for _, id := range w.courierIDs {
+		c := w.couriers[id]
+		if c.State.Available() && now.Before(c.ShiftEnd) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (w *World) Courier(id string) (*domain.Courier, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	c, ok := w.couriers[id]
+	return c, ok
+}
+
+// --- orders ---------------------------------------------------------------
+
+// AddOrder registers a new order and returns the stored pointer.
+func (w *World) AddOrder(o domain.Order) *domain.Order {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, exists := w.orders[o.ID]; exists {
+		panic(fmt.Sprintf("sim: duplicate order id %q", o.ID))
+	}
+	cp := o
+	w.orders[o.ID] = &cp
+	w.orderIDs = append(w.orderIDs, o.ID)
+	return &cp
+}
+
+// Orders returns every order in arrival order.
+func (w *World) Orders() []*domain.Order {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	out := make([]*domain.Order, 0, len(w.orderIDs))
+	for _, id := range w.orderIDs {
+		out = append(out, w.orders[id])
+	}
+	return out
+}
+
+// PendingOrders returns unassigned orders in arrival order, which is the order
+// a first-come-first-served policy must respect.
+func (w *World) PendingOrders() []*domain.Order {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	var out []*domain.Order
+	for _, id := range w.orderIDs {
+		if o := w.orders[id]; o.Status == domain.OrderPending {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func (w *World) Order(id string) (*domain.Order, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	o, ok := w.orders[id]
+	return o, ok
+}
+
+// --- assignments and decisions --------------------------------------------
+
+// Commit binds an order to a branch and courier and reserves picking capacity.
+// It is the single place where an assignment becomes real, so the order,
+// courier and branch queue can never drift out of agreement.
+func (w *World) Commit(a domain.Assignment, pickDur time.Duration, now time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	o, ok := w.orders[a.OrderID]
+	if !ok {
+		return fmt.Errorf("commit: unknown order %q", a.OrderID)
+	}
+	if o.Status != domain.OrderPending {
+		return fmt.Errorf("commit: order %s is %s, not pending", o.ID, o.Status)
+	}
+	c, ok := w.couriers[a.CourierID]
+	if !ok {
+		return fmt.Errorf("commit: unknown courier %q", a.CourierID)
+	}
+	if !c.State.Available() {
+		return fmt.Errorf("commit: courier %s is %s", c.ID, c.State)
+	}
+	q, ok := w.queues[a.BranchID]
+	if !ok {
+		return fmt.Errorf("commit: unknown branch %q", a.BranchID)
+	}
+
+	a.PickingDoneAt = q.Reserve(now, pickDur)
+	a.PickDuration = pickDur
+
+	o.Status = domain.OrderAssigned
+	o.AssignedAt = now
+	o.BranchID = a.BranchID
+	o.CourierID = a.CourierID
+
+	c.State = domain.CourierToBranch
+	c.AssignmentID = a.OrderID
+
+	cp := a
+	w.assignments[a.OrderID] = &cp
+	return nil
+}
+
+func (w *World) Assignment(orderID string) (*domain.Assignment, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	a, ok := w.assignments[orderID]
+	return a, ok
+}
+
+// RecordDecision stores the audit record for an order's dispatch choice.
+func (w *World) RecordDecision(d domain.Decision) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, exists := w.decisions[d.OrderID]; !exists {
+		w.decisionIDs = append(w.decisionIDs, d.OrderID)
+	}
+	cp := d
+	w.decisions[d.OrderID] = &cp
+}
+
+func (w *World) Decision(orderID string) (*domain.Decision, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	d, ok := w.decisions[orderID]
+	return d, ok
+}
+
+// RecentDecisions returns up to n most recent decisions, newest first.
+func (w *World) RecentDecisions(n int) []*domain.Decision {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	out := make([]*domain.Decision, 0, n)
+	for i := len(w.decisionIDs) - 1; i >= 0 && len(out) < n; i-- {
+		out = append(out, w.decisions[w.decisionIDs[i]])
+	}
+	return out
+}

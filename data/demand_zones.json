@@ -1,0 +1,12 @@
+{
+  "_WARNING": "PLACEHOLDER. District-level approximations for Bursa, used only to sample SYNTHETIC customer locations. No real customer address is or should be stored in this repo.",
+  "_droppedZone": "Gorukle was removed: with the current placeholder branch set it sits outside every service radius, so 8% of demand would be undeliverable by geometry. That would pollute the dropped-order metric, which must measure optimizer failure and not geographic impossibility. Out-of-zone demand belongs behind an explicit flag, not in the baseline.",
+  "_note": "weight is the relative share of order volume. Sampling draws a zone by weight, then a point uniformly inside radiusM.",
+  "zones": [
+    { "id": "Z-NIL-MERKEZ",  "name": "Nilufer Merkez",   "center": { "lat": 40.2130, "lng": 28.9950 }, "radiusM": 2500, "weight": 34 },
+    { "id": "Z-NIL-OZLUCE",  "name": "Ozluce / Beskoprü","center": { "lat": 40.2020, "lng": 29.0050 }, "radiusM": 2000, "weight": 18 },
+    { "id": "Z-OSM-MERKEZ",  "name": "Osmangazi Merkez", "center": { "lat": 40.1890, "lng": 29.0600 }, "radiusM": 2600, "weight": 22 },
+    { "id": "Z-OSM-SOGANLI", "name": "Soganli",          "center": { "lat": 40.1810, "lng": 29.0350 }, "radiusM": 1800, "weight": 9  },
+    { "id": "Z-YIL-MERKEZ",  "name": "Yildirim Merkez",  "center": { "lat": 40.1950, "lng": 29.1080 }, "radiusM": 2600, "weight": 17 }
+  ]
+}

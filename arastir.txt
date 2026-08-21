@@ -1,0 +1,10 @@
+1. Offline-first architecture
+2. Local persistence
+3. Synchronization
+4. Retry
+5. Exponential backoff
+6. Idempotency
+7. Conflict resolution
+8. Data freshness
+9. Graceful degradation
+10. Eventual consistency

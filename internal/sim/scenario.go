@@ -1,0 +1,146 @@
+package sim
+
+import (
+	"fmt"
+	"math/rand"
+	"time"
+
+	"marketpaket/internal/domain"
+	"marketpaket/internal/inventory"
+	"marketpaket/internal/metrics"
+	"marketpaket/internal/optimizer"
+	"marketpaket/internal/routing"
+	"marketpaket/internal/store"
+)
+
+// Config is everything that defines a scenario. Two Configs that differ only in
+// Policy must produce the identical order stream and starting fleet -- that is
+// the whole basis of the comparison.
+type Config struct {
+	Seed          int64
+	DataDir       string
+	Policy        string // "greedy" or "batched"
+	Couriers      int
+	OrdersPerHour float64
+	Promise       time.Duration
+	Start         time.Time
+	Hours         float64
+	BatchWindow   time.Duration
+	Tick          time.Duration
+	ShiftHours    float64
+	CourierKmh    float64
+}
+
+// DefaultConfig is a loaded evening scenario: it starts before the 17:00-19:30
+// peak so demand, traffic and picker saturation compound, which is the window
+// where dispatch policy actually matters.
+func DefaultConfig() Config {
+	return Config{
+		Seed:          42,
+		DataDir:       "data",
+		Policy:        "greedy",
+		Couriers:      12,
+		OrdersPerHour: 30,
+		Promise:       45 * time.Minute,
+		Start:         time.Date(2026, 8, 24, 16, 0, 0, 0, domain.TR),
+		Hours:         6,
+		BatchWindow:   optimizer.DefaultBatchWindow,
+		Tick:          DefaultTick,
+		ShiftHours:    8,
+		CourierKmh:    routing.DefaultSpeedKmh,
+	}
+}
+
+// Scenario is a wired, runnable world.
+type Scenario struct {
+	Cfg    Config
+	Clock  *Virtual
+	World  *World
+	Runner *Runner
+	Engine *optimizer.Engine
+	Policy optimizer.Policy
+	Cache  *routing.Cache
+	Seed   *store.Seed
+	Prov   metrics.Provenance
+}
+
+// NewScenario loads the seed data and wires every component.
+func NewScenario(cfg Config) (*Scenario, error) {
+	if cfg.Tick <= 0 {
+		cfg.Tick = DefaultTick
+	}
+	if cfg.Couriers <= 0 {
+		return nil, fmt.Errorf("scenario: need at least one courier, got %d", cfg.Couriers)
+	}
+	if cfg.Hours <= 0 {
+		return nil, fmt.Errorf("scenario: hours must be positive, got %g", cfg.Hours)
+	}
+
+	sd, err := store.LoadSeed(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+
+	// Two independent streams derived from one seed. Keeping stock generation off
+	// the demand stream means changing the catalogue cannot silently reshuffle the
+	// order stream, which would break the comparison in a way nothing would catch.
+	rndStock := rand.New(rand.NewSource(cfg.Seed))
+	rndDemand := rand.New(rand.NewSource(cfg.Seed ^ 0x5DEECE66D))
+
+	analytic := routing.NewAnalytic()
+	analytic.SpeedKmh = cfg.CourierKmh
+	cache := routing.NewCache(analytic)
+
+	stock := inventory.NewSynthetic(sd, rndStock)
+	eng := optimizer.New(cache, stock)
+
+	var pol optimizer.Policy
+	switch cfg.Policy {
+	case "greedy":
+		pol = optimizer.NewGreedy()
+	case "batched":
+		b := optimizer.NewBatched()
+		if cfg.BatchWindow > 0 {
+			b.Window = cfg.BatchWindow
+		}
+		pol = b
+	default:
+		return nil, fmt.Errorf("scenario: unknown policy %q (want greedy or batched)", cfg.Policy)
+	}
+
+	clock := NewVirtual(cfg.Start, cfg.Tick)
+	world := NewWorld(sd)
+	SpawnCouriers(world, cfg.Couriers,
+		cfg.Start.Add(time.Duration(cfg.ShiftHours*float64(time.Hour))), cfg.CourierKmh)
+
+	dem := NewDemand(sd, rndDemand, cfg.OrdersPerHour, cfg.Promise)
+	runner := NewRunner(clock, world, eng, pol, dem, cache)
+
+	return &Scenario{
+		Cfg: cfg, Clock: clock, World: world, Runner: runner,
+		Engine: eng, Policy: pol, Cache: cache, Seed: sd,
+		Prov: metrics.Provenance{
+			RouteProvider:       cache.Name(),
+			TrafficModel:        "a hand-tuned time-of-day multiplier table",
+			PlaceholderBranches: sd.PlaceholderBranches,
+			SyntheticDemand:     true,
+			SyntheticStock:      true,
+		},
+	}, nil
+}
+
+// End is when the scenario stops.
+func (s *Scenario) End() time.Time {
+	return s.Cfg.Start.Add(time.Duration(s.Cfg.Hours * float64(time.Hour)))
+}
+
+// Run advances to the end of the window and returns the report.
+func (s *Scenario) Run() metrics.Report {
+	s.Runner.Run(s.End())
+	return s.Report()
+}
+
+// Report builds the report for the current state.
+func (s *Scenario) Report() metrics.Report {
+	return metrics.Build(s.Policy.Name(), s.Cfg.Seed, s.Cfg.Start, s.Clock.Now(), s.World, s.Prov)
+}

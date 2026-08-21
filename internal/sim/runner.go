@@ -1,0 +1,271 @@
+package sim
+
+import (
+	"time"
+
+	"marketpaket/internal/domain"
+	"marketpaket/internal/optimizer"
+	"marketpaket/internal/routing"
+)
+
+// DefaultTick is the simulation step. One second of simulated time per step is
+// fine enough that a courier never overshoots a destination by a meaningful
+// distance, and coarse enough that a full day runs in well under a second.
+const DefaultTick = time.Second
+
+// DropAfter is how long past its promise an unassigned order is abandoned.
+// Without a cut-off, an order nobody can serve stays pending forever and
+// silently inflates the pending queue for the rest of the run.
+const DropAfter = 30 * time.Minute
+
+// Runner advances the world one tick at a time.
+//
+// It owns every state transition, which is what lets the World stay free of
+// scheduling logic and keeps the single-writer rule true.
+type Runner struct {
+	Clock  *Virtual
+	World  *World
+	Engine *optimizer.Engine
+	Policy optimizer.Policy
+	Demand *Demand
+	Routes routing.Provider
+
+	legs        map[string]*leg
+	nextArrival time.Time
+	spawned     int
+	assigned    int
+	delivered   int
+	dropped     int
+	unservable  int
+	timedOut    int
+}
+
+// NewRunner wires a scenario. The first arrival is scheduled immediately so the
+// order stream depends only on the seed, not on when the loop starts.
+func NewRunner(clock *Virtual, w *World, eng *optimizer.Engine, p optimizer.Policy,
+	dem *Demand, routes routing.Provider) *Runner {
+	r := &Runner{
+		Clock: clock, World: w, Engine: eng, Policy: p, Demand: dem, Routes: routes,
+		legs: make(map[string]*leg),
+	}
+	now := clock.Now()
+	r.nextArrival = now.Add(dem.NextInterval(now))
+	return r
+}
+
+// Tick advances the world by one clock step.
+//
+// Order matters: arrivals land first so the policy sees them this tick, then the
+// policy assigns, then couriers move on the assignments that now exist. Moving
+// couriers before assigning would delay every dispatch by a full tick.
+func (r *Runner) Tick() {
+	now := r.Clock.Now()
+
+	r.spawnArrivals(now)
+	r.assigned += r.Policy.Tick(r.Engine, dispatchView{r.World}, r.World.PendingOrders(), now)
+	r.moveCouriers(now)
+	r.expireStale(now)
+
+	r.Clock.Tick()
+}
+
+// Run advances until the clock passes until.
+func (r *Runner) Run(until time.Time) {
+	for r.Clock.Now().Before(until) {
+		r.Tick()
+	}
+}
+
+// Stats reports run counters.
+func (r *Runner) Stats() (spawned, assigned, delivered, dropped int) {
+	return r.spawned, r.assigned, r.delivered, r.dropped
+}
+
+// DropBreakdown splits dropped orders into those no branch could serve and those
+// the dispatcher merely failed to reach in time.
+func (r *Runner) DropBreakdown() (unservable, timedOut int) {
+	return r.unservable, r.timedOut
+}
+
+func (r *Runner) spawnArrivals(now time.Time) {
+	// A loop, not an if: at high simulated speed several arrivals can fall
+	// inside one tick, and dropping the extras would quietly reduce the load.
+	for !r.nextArrival.After(now) {
+		o := r.Demand.Order(r.nextArrival)
+		r.World.AddOrder(o)
+		r.spawned++
+		r.nextArrival = r.nextArrival.Add(r.Demand.NextInterval(r.nextArrival))
+	}
+}
+
+func (r *Runner) moveCouriers(now time.Time) {
+	for _, c := range r.World.Couriers() {
+		switch c.State {
+		case domain.CourierToBranch:
+			r.driveToBranch(c, now)
+		case domain.CourierAtBranch:
+			r.waitForPicking(c, now)
+		case domain.CourierToCustomer:
+			r.driveToCustomer(c, now)
+		case domain.CourierReturning:
+			r.driveHome(c, now)
+		case domain.CourierIdle:
+			if !now.Before(c.ShiftEnd) {
+				c.State = domain.CourierOffShift
+			}
+		}
+	}
+}
+
+func (r *Runner) driveToBranch(c *domain.Courier, now time.Time) {
+	a, ok := r.World.Assignment(c.AssignmentID)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	b, ok := r.World.Branch(a.BranchID)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	l := r.legFor(c, b.Loc, now)
+	l.advance(c, now)
+	if l.arrived(now) {
+		delete(r.legs, c.ID)
+		c.Loc = b.Loc
+		c.State = domain.CourierAtBranch
+		if o, ok := r.World.Order(a.OrderID); ok {
+			o.Status = domain.OrderPicking
+		}
+	}
+}
+
+func (r *Runner) waitForPicking(c *domain.Courier, now time.Time) {
+	a, ok := r.World.Assignment(c.AssignmentID)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	if now.Before(a.PickingDoneAt) {
+		return // basket not ready; this is the idle time the cost model charges
+	}
+	o, ok := r.World.Order(a.OrderID)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	o.PickedUpAt = now
+	o.Status = domain.OrderInTransit
+	c.State = domain.CourierToCustomer
+	delete(r.legs, c.ID)
+}
+
+func (r *Runner) driveToCustomer(c *domain.Courier, now time.Time) {
+	a, ok := r.World.Assignment(c.AssignmentID)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	o, ok := r.World.Order(a.OrderID)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	l := r.legFor(c, o.Dest, now)
+	l.advance(c, now)
+	if l.arrived(now) {
+		delete(r.legs, c.ID)
+		c.Loc = o.Dest
+		o.DeliveredAt = now
+		o.Status = domain.OrderDelivered
+		r.delivered++
+
+		c.BusyTotal += now.Sub(o.AssignedAt)
+		c.AssignmentID = ""
+		c.State = domain.CourierReturning
+	}
+}
+
+func (r *Runner) driveHome(c *domain.Courier, now time.Time) {
+	if !now.Before(c.ShiftEnd) {
+		c.State = domain.CourierOffShift
+		delete(r.legs, c.ID)
+		return
+	}
+	b, ok := r.World.Branch(c.HomeBranchID)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	l := r.legFor(c, b.Loc, now)
+	l.advance(c, now)
+	if l.arrived(now) {
+		delete(r.legs, c.ID)
+		c.Loc = b.Loc
+		c.State = domain.CourierIdle
+	}
+}
+
+// legFor returns the courier's current leg, starting one if it has none or if
+// its destination changed.
+func (r *Runner) legFor(c *domain.Courier, dst domain.Point, now time.Time) *leg {
+	if l, ok := r.legs[c.ID]; ok && l.to == dst {
+		return l
+	}
+	l, err := startLeg(r.Routes, c, dst, now)
+	if err != nil {
+		// The analytic provider cannot fail; a network backend can. Treat it as
+		// a zero-length leg so the courier is not stranded mid-run.
+		l = &leg{from: c.Loc, to: dst, depart: now}
+	}
+	r.legs[c.ID] = l
+	return l
+}
+
+// expireStale abandons orders nobody could serve, so they stop being offered to
+// the policy on every tick and are counted honestly as failures.
+func (r *Runner) expireStale(now time.Time) {
+	var branches []optimizer.BranchState
+	for _, o := range r.World.PendingOrders() {
+		if now.Sub(o.PromiseBy) <= DropAfter {
+			continue
+		}
+		if branches == nil {
+			branches = dispatchView{r.World}.Branches()
+		}
+		o.Status = domain.OrderDropped
+		// Attribute the failure. An order no branch could ever fulfil is a
+		// catalogue or coverage gap, not something the policy could have fixed.
+		if ok, why := r.Engine.StructurallyServable(*o, branches); !ok {
+			o.DropReason = "unservable: " + why
+			r.unservable++
+		} else {
+			o.DropReason = "dispatch timeout: feasible somewhere, never reached in time"
+			r.timedOut++
+		}
+		r.dropped++
+	}
+}
+
+// dispatchView adapts World to the optimizer's Dispatcher interface. It exists
+// so the optimizer package never imports the simulator.
+type dispatchView struct{ w *World }
+
+func (d dispatchView) Branches() []optimizer.BranchState {
+	bs := d.w.Branches()
+	out := make([]optimizer.BranchState, 0, len(bs))
+	for _, b := range bs {
+		out = append(out, optimizer.BranchState{Branch: b, Queue: d.w.Queue(b.ID)})
+	}
+	return out
+}
+
+func (d dispatchView) AvailableCouriers(now time.Time) []*domain.Courier {
+	return d.w.AvailableCouriers(now)
+}
+
+func (d dispatchView) Commit(a domain.Assignment, pickDur time.Duration, now time.Time) error {
+	return d.w.Commit(a, pickDur, now)
+}
+
+func (d dispatchView) RecordDecision(dec domain.Decision) { d.w.RecordDecision(dec) }

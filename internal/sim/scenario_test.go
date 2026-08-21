@@ -1,0 +1,176 @@
+package sim
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"marketpaket/internal/domain"
+)
+
+func testConfig() Config {
+	c := DefaultConfig()
+	c.DataDir = "../../data"
+	c.Hours = 2 // keep the suite fast; 2h of the evening peak still separates policies
+	return c
+}
+
+// TestScenarioIsDeterministic is the load-bearing guarantee of the project. Every
+// comparison rests on two runs differing only in policy, so a run that cannot
+// reproduce itself makes every number meaningless.
+func TestScenarioIsDeterministic(t *testing.T) {
+	cfg := testConfig()
+
+	run := func() []byte {
+		sc, err := NewScenario(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(sc.Run())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	a, b := run(), run()
+	if string(a) != string(b) {
+		t.Fatal("two runs of the same config produced different reports")
+	}
+
+	cfg.Seed = 999
+	if string(run()) == string(a) {
+		t.Fatal("changing the seed did not change the result; randomness is not wired to the seed")
+	}
+	t.Logf("report reproduces byte-identically (%d bytes)", len(a))
+}
+
+// TestPolicyDoesNotPerturbDemand pins the fairness of the comparison: switching
+// policy must not alter a single order. If it did, the two runs would be
+// different scenarios and the table would be meaningless.
+func TestPolicyDoesNotPerturbDemand(t *testing.T) {
+	orders := func(policy string) []domain.Order {
+		cfg := testConfig()
+		cfg.Policy = policy
+		sc, err := NewScenario(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.Run()
+		var out []domain.Order
+		for _, o := range sc.World.Orders() {
+			// Only the demand-generated fields; fulfilment fields legitimately differ.
+			out = append(out, domain.Order{
+				ID: o.ID, Dest: o.Dest, Lines: o.Lines,
+				PlacedAt: o.PlacedAt, PromiseBy: o.PromiseBy,
+			})
+		}
+		return out
+	}
+
+	g, err := json.Marshal(orders("greedy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(orders("batched"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(g) != string(b) {
+		t.Fatal("greedy and batched saw different order streams on the same seed")
+	}
+	t.Log("both policies see an identical order stream")
+}
+
+// TestBatchedWinsUnderContention guards the headline finding. A small fleet makes
+// couriers scarce, which is the only condition under which trading assignments
+// globally can pay for the window's latency.
+func TestBatchedWinsUnderContention(t *testing.T) {
+	// 12 couriers puts the real Bursa geography at ~76% fleet utilisation, the
+	// threshold moves with branch count/positions/picker capacity, so it is
+	// re-derived with `go run ./cmd/sim -sweep` whenever the seed data changes
+	// rather than guessed.
+	base, alt := runPair(t, 12)
+	d := (alt.OnTimeOfPlaced - base.OnTimeOfPlaced) * 100
+	t.Logf("10 couriers (%.0f%% busy): greedy %.1f%% on-time, batched %.1f%% (%+.1f pts), p90 %.0fm -> %.0fm",
+		base.CourierUtilisation*100, base.OnTimeOfPlaced*100, alt.OnTimeOfPlaced*100, d,
+		base.P90Delivery.Minutes(), alt.P90Delivery.Minutes())
+
+	if base.CourierUtilisation < 0.70 {
+		t.Fatalf("fixture is not contended: fleet only %.0f%% busy", base.CourierUtilisation*100)
+	}
+	if d <= 5 {
+		t.Errorf("batching should win clearly under contention, got %+.1f points", d)
+	}
+	if alt.P90Delivery >= base.P90Delivery {
+		t.Errorf("batching should cut p90 under contention: %v -> %v", base.P90Delivery, alt.P90Delivery)
+	}
+}
+
+// TestGreedyWinsWhenFleetIsIdle is the honest converse, and just as important to
+// pin. The batching window is pure added latency when nothing is contended, and a
+// harness that could only ever confirm the new policy would not be a measurement.
+func TestGreedyWinsWhenFleetIsIdle(t *testing.T) {
+	base, alt := runPair(t, 32)
+	d := (alt.OnTimeOfPlaced - base.OnTimeOfPlaced) * 100
+	t.Logf("32 couriers (%.0f%% busy): greedy %.1f%% on-time, batched %.1f%% (%+.1f pts)",
+		base.CourierUtilisation*100, base.OnTimeOfPlaced*100, alt.OnTimeOfPlaced*100, d)
+
+	if base.CourierUtilisation > 0.60 {
+		t.Skipf("fixture is more contended than intended (%.0f%% busy); widen the fleet",
+			base.CourierUtilisation*100)
+	}
+	if d > 1 {
+		t.Errorf("batching should not win on an idle fleet, got %+.1f points; "+
+			"either the window costs nothing (suspicious) or the fixture is contended", d)
+	}
+}
+
+// TestServiceCeilingIsNotBindingByDefault guards against the failure that
+// silently caps every result: orders no branch can fulfil. If the ceiling drops,
+// adding couriers stops helping and the two policies converge for reasons that
+// have nothing to do with dispatch.
+func TestServiceCeilingIsNotBindingByDefault(t *testing.T) {
+	cfg := testConfig()
+	cfg.Couriers = 32
+	sc, err := NewScenario(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := sc.Run()
+	t.Logf("service ceiling %.1f%% (%d of %d orders unservable), actual service %.1f%%",
+		rep.ServiceCeiling*100, rep.DroppedUnservable, rep.Spawned, rep.ServiceRate*100)
+
+	if rep.ServiceCeiling < 0.95 {
+		t.Errorf("service ceiling is only %.1f%%: %d orders cannot be fulfilled by any branch. "+
+			"Assortment gaps or service radii are too tight, and no policy change can fix it.",
+			rep.ServiceCeiling*100, rep.DroppedUnservable)
+	}
+}
+
+func runPair(t *testing.T, couriers int) (base, alt struct {
+	OnTimeOfPlaced     float64
+	CourierUtilisation float64
+	P90Delivery        time.Duration
+}) {
+	t.Helper()
+	get := func(policy string) struct {
+		OnTimeOfPlaced     float64
+		CourierUtilisation float64
+		P90Delivery        time.Duration
+	} {
+		cfg := testConfig()
+		cfg.Policy, cfg.Couriers = policy, couriers
+		sc, err := NewScenario(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := sc.Run()
+		return struct {
+			OnTimeOfPlaced     float64
+			CourierUtilisation float64
+			P90Delivery        time.Duration
+		}{r.OnTimeOfPlaced, r.CourierUtilisation, r.P90Delivery}
+	}
+	return get("greedy"), get("batched")
+}

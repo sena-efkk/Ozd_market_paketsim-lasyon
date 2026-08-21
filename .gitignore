@@ -1,0 +1,6 @@
+.gotmp/
+*.exe
+*.test
+/web/node_modules/
+/web/dist/
+*.json.local

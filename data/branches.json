@@ -1,0 +1,85 @@
+{
+  "_source": "Real Bursa Özdilek branch coordinates provided by the user (2026-08-21), replacing the earlier district-level placeholders.",
+  "_capacityMultiplierNote": "The source data gave a 'capacity_multiplier' per branch instead of a picker count. pickers = round(4 * capacity_multiplier), 4 chosen as a plausible mid-size hypermarket picker headcount so the multiplier's relative ordering (0.7..1.5) maps onto a believable 3..6 range.",
+  "_basePrepTimeNote": "base_prep_time_minutes from the source maps directly to domain.Branch.BasePrepTime -- the fixed intake/cart/bagging overhead PickingModel adds per-line/per-unit effort on top of. It now varies per branch instead of being one global constant.",
+  "_serviceRadiusNote": "serviceRadiusM and openFromHour/openToHour were not in the source data and were assigned here: radius reflects branch format and isolation (BR-01 and BR-06 sit apart from the rest and need a wider radius to cover their nearest demand zones; the BR-02/03/04/05/07 cluster is only 1.7-6km apart and gets tighter, overlapping radii so branch selection stays a real decision; BR-07 is the smallest-format store and gets the tightest radius). Verified against data/demand_zones.json: every zone is covered by more than one branch (see TestEveryDemandZoneIsServable, TestBranchServiceAreasOverlap).",
+  "branches": [
+    {
+      "id": "BR-01",
+      "name": "Bursa Merkez AVM (Soğanlı)",
+      "placeholder": false,
+      "loc": { "lat": 40.2185, "lng": 29.0552 },
+      "serviceRadiusM": 7000,
+      "pickers": 6,
+      "basePrepMinutes": 15,
+      "openFromHour": 8,
+      "openToHour": 22
+    },
+    {
+      "id": "BR-02",
+      "name": "Ataevler Hipermarket",
+      "placeholder": false,
+      "loc": { "lat": 40.2132, "lng": 28.9612 },
+      "serviceRadiusM": 5500,
+      "pickers": 5,
+      "basePrepMinutes": 12,
+      "openFromHour": 8,
+      "openToHour": 22
+    },
+    {
+      "id": "BR-03",
+      "name": "Özlüce Hipermarket",
+      "placeholder": false,
+      "loc": { "lat": 40.2189, "lng": 28.9056 },
+      "serviceRadiusM": 5000,
+      "pickers": 5,
+      "basePrepMinutes": 12,
+      "openFromHour": 8,
+      "openToHour": 22
+    },
+    {
+      "id": "BR-04",
+      "name": "Geçit Hipermarket",
+      "placeholder": false,
+      "loc": { "lat": 40.2483, "lng": 28.9482 },
+      "serviceRadiusM": 5500,
+      "pickers": 4,
+      "basePrepMinutes": 10,
+      "openFromHour": 8,
+      "openToHour": 22
+    },
+    {
+      "id": "BR-05",
+      "name": "Nilüfer Hipermarket (ÖzdilekPark)",
+      "placeholder": false,
+      "loc": { "lat": 40.2012, "lng": 28.9189 },
+      "serviceRadiusM": 6500,
+      "pickers": 6,
+      "basePrepMinutes": 15,
+      "openFromHour": 8,
+      "openToHour": 22
+    },
+    {
+      "id": "BR-06",
+      "name": "Kaplıkaya Hipermarket",
+      "placeholder": false,
+      "loc": { "lat": 40.1818, "lng": 29.1245 },
+      "serviceRadiusM": 6000,
+      "pickers": 3,
+      "basePrepMinutes": 10,
+      "openFromHour": 9,
+      "openToHour": 21
+    },
+    {
+      "id": "BR-07",
+      "name": "Gusto Plus Market (Balat)",
+      "placeholder": false,
+      "loc": { "lat": 40.2455, "lng": 28.9678 },
+      "serviceRadiusM": 4000,
+      "pickers": 3,
+      "basePrepMinutes": 8,
+      "openFromHour": 9,
+      "openToHour": 21
+    }
+  ]
+}
