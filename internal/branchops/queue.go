@@ -2,6 +2,7 @@ package branchops
 
 import (
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -11,7 +12,16 @@ import (
 // immediately; once all are busy a new basket waits for a picker to free up.
 // That wait is what makes a busy nearby branch worse than an idle distant one,
 // and it is the answer to "why not the closest store".
+//
+// Queue carries its own mutex because it is read from more than one goroutine
+// in practice: the simulation loop mutates it every tick via Reserve while a
+// dashboard's HTTP handler reads Depth/Utilisation/Wait concurrently to render
+// live branch load. Every exported method locks; the unexported *Locked helpers
+// assume the caller already holds the lock, which keeps composition (e.g. Busy
+// reusing the same "how many committed" logic as Committed) from deadlocking on
+// Go's non-reentrant sync.Mutex.
 type Queue struct {
+	mu      sync.Mutex
 	pickers int
 	// committed holds one completion time per basket already accepted -- both
 	// actively being picked and waiting -- kept ascending. It may exceed
@@ -26,10 +36,11 @@ func NewQueue(pickers int) *Queue {
 	return &Queue{pickers: pickers}
 }
 
+// Pickers is fixed at construction, so it needs no lock.
 func (q *Queue) Pickers() int { return q.pickers }
 
-// release drops baskets finished at or before now.
-func (q *Queue) release(now time.Time) {
+// releaseLocked drops baskets finished at or before now. Caller must hold q.mu.
+func (q *Queue) releaseLocked(now time.Time) {
 	i := 0
 	for i < len(q.committed) && !q.committed[i].After(now) {
 		i++
@@ -39,15 +50,14 @@ func (q *Queue) release(now time.Time) {
 	}
 }
 
-// Wait reports how long a basket arriving at now waits before picking starts.
-// Read-only: the optimizer calls it while scoring candidates it may not choose.
+// waitLocked is the Wait computation reused by both Wait and Reserve. Caller
+// must hold q.mu and must have already called releaseLocked.
 //
 // With n baskets already committed and c pickers, an arrival is the (n+1)-th in
 // line and can start once the (n+1-c)-th of them completes -- index n-c when
 // sorted ascending. Looking at committed[0] instead would hand the arrival a slot
 // an already-queued basket has claimed, understating the wait.
-func (q *Queue) Wait(now time.Time) time.Duration {
-	q.release(now)
+func (q *Queue) waitLocked(now time.Time) time.Duration {
 	n := len(q.committed)
 	if n < q.pickers {
 		return 0
@@ -58,15 +68,29 @@ func (q *Queue) Wait(now time.Time) time.Duration {
 	return 0
 }
 
+// Wait reports how long a basket arriving at now waits before picking starts.
+// Read-only: the optimizer calls it while scoring candidates it may not choose.
+func (q *Queue) Wait(now time.Time) time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.releaseLocked(now)
+	return q.waitLocked(now)
+}
+
 // Committed reports baskets accepted and not yet finished, picking plus waiting.
 func (q *Queue) Committed(now time.Time) int {
-	q.release(now)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.releaseLocked(now)
 	return len(q.committed)
 }
 
 // Busy reports how many pickers are actively occupied at now, capped at Pickers.
 func (q *Queue) Busy(now time.Time) int {
-	if n := q.Committed(now); n < q.pickers {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.releaseLocked(now)
+	if n := len(q.committed); n < q.pickers {
 		return n
 	}
 	return q.pickers
@@ -74,7 +98,10 @@ func (q *Queue) Busy(now time.Time) int {
 
 // Depth reports baskets waiting beyond the available pickers.
 func (q *Queue) Depth(now time.Time) int {
-	if d := q.Committed(now) - q.pickers; d > 0 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.releaseLocked(now)
+	if d := len(q.committed) - q.pickers; d > 0 {
 		return d
 	}
 	return 0
@@ -83,7 +110,10 @@ func (q *Queue) Depth(now time.Time) int {
 // Reserve commits a basket of duration dur arriving at now, and returns the time
 // picking will complete. Only the chosen candidate reserves.
 func (q *Queue) Reserve(now time.Time, dur time.Duration) time.Time {
-	done := now.Add(q.Wait(now)).Add(dur)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.releaseLocked(now)
+	done := now.Add(q.waitLocked(now)).Add(dur)
 	q.committed = append(q.committed, done)
 	sort.Slice(q.committed, func(i, j int) bool { return q.committed[i].Before(q.committed[j]) })
 	return done

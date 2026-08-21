@@ -1,0 +1,317 @@
+// Command api serves the live dashboard: a small HTTP server that runs a
+// sim.Scenario in real time (play/pause/speed-controllable), exposes its state
+// as JSON for the frontend to poll, and lets the page inject orders by clicking
+// the map.
+//
+// This is a demo/visualisation surface, not the measurement tool -- for that,
+// see cmd/sim. Here couriers are given a long (7-day) shift on purpose so a
+// live session never runs out of fleet mid-demo; cmd/sim uses a realistic
+// 8-hour shift because shift-end genuinely matters for the measured finding.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"math/rand"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"marketpaket/internal/domain"
+	"marketpaket/internal/metrics"
+	"marketpaket/internal/sim"
+)
+
+// liveShiftHours is long enough that a demo session never sees a courier go
+// off-shift, which would otherwise permanently bench it mid-demo.
+const liveShiftHours = 24 * 7
+
+// frameInterval is how often the ticking goroutine wakes up. Sim-seconds per
+// frame are accumulated fractionally so any speed value (including 1x) advances
+// the clock at the right average rate without drift.
+const frameInterval = 100 * time.Millisecond
+
+// maxTerminalOrders caps how many finished orders (delivered/dropped) the state
+// payload carries, so a long-running demo session has a bounded response size
+// instead of an ever-growing order history.
+const maxTerminalOrders = 40
+
+func main() {
+	addr := flag.String("addr", ":8080", "listen address")
+	webDir := flag.String("web", "web", "static frontend directory")
+	dataDir := flag.String("data", "data", "seed data directory")
+	flag.Parse()
+
+	srv, err := newServer(*dataDir)
+	if err != nil {
+		log.Fatalf("api: %v", err)
+	}
+	go srv.loop()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/state", srv.handleState)
+	mux.HandleFunc("POST /api/orders", srv.handleInjectOrder)
+	mux.HandleFunc("POST /api/control", srv.handleControl)
+	mux.HandleFunc("POST /api/reset", srv.handleReset)
+	mux.Handle("/", http.FileServer(http.Dir(*webDir)))
+
+	log.Printf("api: serving on http://localhost%s (web=%s data=%s)", *addr, *webDir, *dataDir)
+	log.Fatal(http.ListenAndServe(*addr, mux))
+}
+
+// server owns the live scenario. Only loop() ever calls Runner.Tick(); the
+// scenario pointer itself is swapped under mu on reset, and HTTP handlers only
+// ever touch a scenario's World/Runner.Demand, both of which are safe for
+// concurrent access independent of the ticking goroutine.
+type server struct {
+	dataDir string
+
+	mu sync.RWMutex
+	sc *sim.Scenario
+
+	speed  atomic.Int64 // simulated seconds advanced per real second
+	paused atomic.Bool
+}
+
+func newServer(dataDir string) (*server, error) {
+	s := &server{dataDir: dataDir}
+	s.speed.Store(30)
+	if err := s.reset(liveConfig(dataDir, "greedy", 12, 42)); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// liveConfig is sim.DefaultConfig tuned for an indefinite, interactive session
+// rather than a fixed measurement window.
+func liveConfig(dataDir, policy string, couriers int, seed int64) sim.Config {
+	cfg := sim.DefaultConfig()
+	cfg.DataDir = dataDir
+	cfg.Policy = policy
+	cfg.Couriers = couriers
+	cfg.Seed = seed
+	cfg.ShiftHours = liveShiftHours
+	cfg.Hours = 1e6 // irrelevant here: the API drives Tick() directly, never Scenario.Run
+	return cfg
+}
+
+func (s *server) reset(cfg sim.Config) error {
+	sc, err := sim.NewScenario(cfg)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sc = sc
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *server) scenario() *sim.Scenario {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sc
+}
+
+// loop advances the live scenario in real time until the process exits.
+func (s *server) loop() {
+	ticker := time.NewTicker(frameInterval)
+	defer ticker.Stop()
+	var accum float64
+	for range ticker.C {
+		if s.paused.Load() {
+			continue
+		}
+		sc := s.scenario()
+		accum += float64(s.speed.Load()) * frameInterval.Seconds()
+		n := int(accum)
+		if n <= 0 {
+			continue
+		}
+		accum -= float64(n)
+		for i := 0; i < n; i++ {
+			sc.Runner.Tick()
+		}
+	}
+}
+
+// --- JSON view types --------------------------------------------------------
+
+type branchView struct {
+	domain.Branch
+	QueueDepth  int     `json:"queueDepth"`
+	Busy        int     `json:"busy"`
+	Utilisation float64 `json:"utilisation"`
+}
+
+type statePayload struct {
+	Now     time.Time `json:"now"`
+	Policy  string    `json:"policy"`
+	Playing bool      `json:"playing"`
+	Speed   int64     `json:"speed"`
+	Seed    int64     `json:"seed"`
+
+	Branches  []branchView       `json:"branches"`
+	Couriers  []*domain.Courier  `json:"couriers"`
+	Orders    []*domain.Order    `json:"orders"`
+	Decisions []*domain.Decision `json:"decisions"`
+
+	KPI        metrics.Report     `json:"kpi"`
+	Provenance metrics.Provenance `json:"provenance"`
+}
+
+func (s *server) buildState() statePayload {
+	sc := s.scenario()
+	now := sc.Clock.Now()
+
+	branches := sc.World.Branches()
+	bvs := make([]branchView, 0, len(branches))
+	for _, b := range branches {
+		q := sc.World.Queue(b.ID)
+		bvs = append(bvs, branchView{
+			Branch:      b,
+			QueueDepth:  q.Depth(now),
+			Busy:        q.Busy(now),
+			Utilisation: q.Utilisation(now),
+		})
+	}
+
+	orders := boundedOrders(sc.World.Orders())
+
+	return statePayload{
+		Now: now, Policy: sc.Policy.Name(), Playing: !s.paused.Load(),
+		Speed: s.speed.Load(), Seed: sc.Cfg.Seed,
+		Branches:   bvs,
+		Couriers:   sc.World.Couriers(),
+		Orders:     orders,
+		Decisions:  sc.World.RecentDecisions(10),
+		KPI:        sc.Report(),
+		Provenance: sc.Prov,
+	}
+}
+
+// boundedOrders keeps every order still in flight and the most recent finished
+// ones, so the payload stays bounded across a long-running live session instead
+// of growing with total orders ever placed.
+func boundedOrders(all []*domain.Order) []*domain.Order {
+	// Non-nil even when empty: a nil slice marshals to JSON null, and
+	// `for (const o of orders)` on the frontend throws on null rather than
+	// simply iterating zero times.
+	active, terminal := []*domain.Order{}, []*domain.Order{}
+	for _, o := range all {
+		switch o.Status {
+		case domain.OrderDelivered, domain.OrderDropped:
+			terminal = append(terminal, o)
+		default:
+			active = append(active, o)
+		}
+	}
+	if len(terminal) > maxTerminalOrders {
+		terminal = terminal[len(terminal)-maxTerminalOrders:]
+	}
+	return append(active, terminal...)
+}
+
+// --- handlers ----------------------------------------------------------------
+
+func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildState())
+}
+
+type injectOrderRequest struct {
+	Lat float64 `json:"lat"`
+	Lng float64 `json:"lng"`
+}
+
+func (s *server) handleInjectOrder(w http.ResponseWriter, r *http.Request) {
+	var req injectOrderRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if req.Lat < -90 || req.Lat > 90 || req.Lng < -180 || req.Lng > 180 {
+		writeError(w, http.StatusBadRequest, "lat/lng out of range")
+		return
+	}
+
+	sc := s.scenario()
+	now := sc.Clock.Now()
+	order := sc.Runner.Demand.OrderAt(now, domain.Point{Lat: req.Lat, Lng: req.Lng})
+	sc.World.AddOrder(order)
+	writeJSON(w, http.StatusCreated, order)
+}
+
+type controlRequest struct {
+	Action string `json:"action"` // "play" | "pause" | "speed"
+	Speed  int64  `json:"speed,omitempty"`
+}
+
+func (s *server) handleControl(w http.ResponseWriter, r *http.Request) {
+	var req controlRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	switch req.Action {
+	case "play":
+		s.paused.Store(false)
+	case "pause":
+		s.paused.Store(true)
+	case "speed":
+		if req.Speed <= 0 || req.Speed > 3600 {
+			writeError(w, http.StatusBadRequest, "speed must be in (0, 3600]")
+			return
+		}
+		s.speed.Store(req.Speed)
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown action %q", req.Action))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildState())
+}
+
+type resetRequest struct {
+	Policy        string  `json:"policy"`
+	Couriers      int     `json:"couriers"`
+	Seed          int64   `json:"seed"`
+	OrdersPerHour float64 `json:"ordersPerHour"`
+}
+
+func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
+	var req resetRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if req.Policy == "" {
+		req.Policy = "greedy"
+	}
+	if req.Couriers <= 0 {
+		req.Couriers = 12
+	}
+	if req.Seed == 0 {
+		req.Seed = rand.Int63n(1_000_000)
+	}
+	cfg := liveConfig(s.dataDir, req.Policy, req.Couriers, req.Seed)
+	if req.OrdersPerHour > 0 {
+		cfg.OrdersPerHour = req.OrdersPerHour
+	}
+	if err := s.reset(cfg); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.paused.Store(false)
+	writeJSON(w, http.StatusOK, s.buildState())
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}

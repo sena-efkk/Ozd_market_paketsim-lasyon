@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<title>Özdilek Bursa — Kurye Atama Simülasyonu</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  :root{
+    --bg:#0b1220; --panel:#111a2e; --panel-2:#0e1626; --border:#243046;
+    --text:#e8ecf4; --muted:#8a95ab; --accent:#4f8cff; --good:#33c17a;
+    --warn:#e8b93f; --bad:#e5545f; --idle:#6b7688;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:var(--text)}
+  #map{position:absolute;inset:0}
+  .topbar{
+    position:absolute;top:0;left:0;right:0;z-index:5;display:flex;align-items:center;gap:14px;
+    padding:12px 18px;background:linear-gradient(to bottom, rgba(11,18,32,.92), rgba(11,18,32,0));
+    pointer-events:none;
+  }
+  .topbar h1{font-size:16px;margin:0;font-weight:600;pointer-events:auto}
+  .topbar .sub{font-size:12px;color:var(--muted);pointer-events:auto}
+  .clock{margin-left:auto;font-variant-numeric:tabular-nums;font-size:13px;background:var(--panel);
+    border:1px solid var(--border);border-radius:8px;padding:6px 12px;pointer-events:auto}
+  .clock b{color:var(--accent)}
+
+  .panel{
+    position:absolute;top:64px;right:16px;bottom:16px;width:340px;z-index:5;
+    background:var(--panel);border:1px solid var(--border);border-radius:14px;
+    display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.4);
+  }
+  .panel-scroll{overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:14px}
+  .section-title{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 8px}
+
+  .kpi-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .kpi{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;padding:10px}
+  .kpi .v{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
+  .kpi .l{font-size:11px;color:var(--muted);margin-top:2px}
+  .kpi.good .v{color:var(--good)} .kpi.warn .v{color:var(--warn)} .kpi.bad .v{color:var(--bad)}
+
+  .row{display:flex;gap:8px;align-items:center}
+  select,input[type=number]{
+    background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;
+    padding:7px 8px;font-size:13px;width:100%;
+  }
+  .btn{
+    background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;
+    padding:7px 10px;font-size:12px;cursor:pointer;user-select:none;white-space:nowrap;
+  }
+  .btn:hover{border-color:var(--accent)}
+  .btn.active{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.wide{width:100%;text-align:center}
+  .speedbar{display:flex;gap:6px;flex-wrap:wrap}
+
+  .caveat{font-size:11px;color:var(--muted);background:var(--panel-2);border:1px dashed var(--border);
+    border-radius:8px;padding:8px 10px;line-height:1.5}
+  .caveat b{color:var(--warn)}
+
+  .legend{display:flex;flex-direction:column;gap:6px;font-size:12px}
+  .legend .item{display:flex;align-items:center;gap:8px}
+  .dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:0 0 auto}
+
+  .feed{display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto}
+  .feed-item{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11.5px;line-height:1.5}
+  .feed-item .id{color:var(--accent);font-weight:600}
+  .feed-item .time{color:var(--muted);float:right}
+
+  .toast{
+    position:absolute;left:50%;bottom:26px;transform:translateX(-50%);z-index:6;
+    background:var(--panel);border:1px solid var(--accent);color:var(--text);
+    padding:10px 16px;border-radius:10px;font-size:13px;opacity:0;transition:opacity .25s;pointer-events:none;
+  }
+  .toast.show{opacity:1}
+
+  .hint{
+    position:absolute;left:16px;bottom:16px;z-index:5;background:var(--panel);border:1px solid var(--border);
+    border-radius:10px;padding:8px 12px;font-size:12px;color:var(--muted);max-width:280px;
+  }
+
+  /* map marker DOM elements */
+  .branch-marker{
+    width:22px;height:22px;border-radius:6px;border:2px solid #fff;display:flex;align-items:center;
+    justify-content:center;font-size:10px;font-weight:700;color:#0b1220;cursor:pointer;
+    box-shadow:0 2px 8px rgba(0,0,0,.5);
+  }
+  .courier-marker{
+    width:13px;height:13px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 2px rgba(0,0,0,.35);
+    transition:transform .35s linear;
+  }
+  .order-marker{
+    width:11px;height:11px;border-radius:2px;transform:rotate(45deg);border:1px solid rgba(255,255,255,.8);
+  }
+  .order-marker.fresh{animation:pulse 1.1s ease-out 2;}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,255,255,.7)}100%{box-shadow:0 0 0 14px rgba(255,255,255,0)}}
+
+  .maplibregl-popup-content{background:var(--panel);color:var(--text);border:1px solid var(--border);
+    border-radius:10px;font-size:12px;line-height:1.5;padding:10px 12px}
+  .maplibregl-popup-tip{border-top-color:var(--panel) !important;border-bottom-color:var(--panel) !important}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="topbar">
+  <h1>Özdilek Bursa</h1>
+  <div class="sub">Kurye Atama Simülasyonu</div>
+  <div class="clock" id="clock">--:--:--</div>
+</div>
+
+<div class="hint">Haritada boş bir noktaya tıklayarak yeni bir sipariş oluşturabilirsiniz.</div>
+<div class="toast" id="toast"></div>
+
+<div class="panel">
+  <div class="panel-scroll">
+
+    <div>
+      <div class="section-title">Performans</div>
+      <div class="kpi-grid" id="kpis"></div>
+    </div>
+
+    <div>
+      <div class="section-title">Kontrol</div>
+      <div class="row" style="margin-bottom:8px">
+        <select id="policySelect">
+          <option value="greedy">Anlık Atama (Greedy)</option>
+          <option value="batched">Toplu Atama (Batched)</option>
+        </select>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <input type="number" id="courierInput" min="1" max="60" value="12" title="Kurye sayısı">
+        <button class="btn" id="restartBtn">Yeniden Başlat</button>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn wide primary" id="playPauseBtn">Duraklat</button>
+      </div>
+      <div class="speedbar" id="speedbar"></div>
+    </div>
+
+    <div>
+      <div class="section-title">Şube Yoğunluğu</div>
+      <div class="legend">
+        <div class="item"><span class="dot" style="background:var(--good)"></span>Rahat (&lt;%40 dolu)</div>
+        <div class="item"><span class="dot" style="background:var(--warn)"></span>Yoğun (%40–75)</div>
+        <div class="item"><span class="dot" style="background:var(--bad)"></span>Tıkanık (&gt;%75)</div>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-title">Kurye Durumu</div>
+      <div class="legend" id="courierLegend"></div>
+    </div>
+
+    <div>
+      <div class="section-title">Son Kararlar</div>
+      <div class="feed" id="feed"></div>
+    </div>
+
+    <div>
+      <div class="section-title">Veri Sınırları</div>
+      <div class="caveat" id="caveat"></div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+const BURSA_CENTER = [28.995, 40.205];
+const MAP_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+
+const COURIER_COLORS = {
+  idle:        "#6b7688",
+  to_branch:   "#4f8cff",
+  at_branch:   "#e8b93f",
+  to_customer: "#33c17a",
+  returning:   "#b06bff",
+  off_shift:   "#3a4256",
+};
+const COURIER_LABELS = {
+  idle: "Boşta", to_branch: "Şubeye gidiyor", at_branch: "Şubede bekliyor",
+  to_customer: "Müşteriye gidiyor", returning: "Dönüyor", off_shift: "Vardiya dışı",
+};
+const ORDER_COLORS = {
+  pending: "#ffffff", assigned: "#4f8cff", picking: "#e8b93f",
+  in_transit: "#33c17a", delivered: "#2a2f3a", dropped: "#e5545f",
+};
+const ORDER_LABELS = {
+  pending: "Bekliyor", assigned: "Atandı", picking: "Toplanıyor",
+  in_transit: "Yolda", delivered: "Teslim edildi", dropped: "İptal",
+};
+
+document.getElementById('courierLegend').innerHTML = Object.entries(COURIER_LABELS).map(([k,label]) =>
+  `<div class="item"><span class="dot" style="background:${COURIER_COLORS[k]}"></span>${label}</div>`
+).join('');
+
+const SPEEDS = [1, 10, 30, 60, 150, 300];
+const speedbar = document.getElementById('speedbar');
+SPEEDS.forEach(s => {
+  const b = document.createElement('div');
+  b.className = 'btn';
+  b.dataset.speed = s;
+  b.textContent = s + 'x';
+  b.onclick = () => setSpeed(s);
+  speedbar.appendChild(b);
+});
+
+// The highlighted button always reflects the server's actual current speed --
+// unlike the policy dropdown, a speed change applies immediately with no
+// restart step, so there is no "pending choice" to protect from being
+// overwritten by the next poll. Tracking clicks locally instead would show a
+// stale highlight after a page reload or a reset that changed speed.
+function syncSpeedButtons(speed) {
+  for (const b of speedbar.children) {
+    b.classList.toggle('active', Number(b.dataset.speed) === speed);
+  }
+}
+
+const map = new maplibregl.Map({ container: 'map', style: MAP_STYLE, center: BURSA_CENTER, zoom: 11.6 });
+map.addControl(new maplibregl.NavigationControl(), 'top-left');
+
+const branchMarkers = new Map();
+const courierMarkers = new Map();
+const orderMarkers = new Map();
+const seenOrderIds = new Set();
+
+function loadColor(util) {
+  if (util > 0.75) return 'var(--bad)';
+  if (util > 0.40) return 'var(--warn)';
+  return 'var(--good)';
+}
+
+function renderBranches(branches) {
+  const seen = new Set();
+  for (const b of branches) {
+    seen.add(b.id);
+    let m = branchMarkers.get(b.id);
+    const util = b.utilisation || 0;
+    const color = util > 0.75 ? '#e5545f' : (util > 0.40 ? '#e8b93f' : '#33c17a');
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'branch-marker';
+      m = new maplibregl.Marker({element: el}).setLngLat([b.loc.lng, b.loc.lat]).addTo(map);
+      branchMarkers.set(b.id, m);
+    }
+    const el = m.getElement();
+    el.style.background = color;
+    el.textContent = b.queueDepth > 0 ? ('+' + b.queueDepth) : '';
+    el.title = `${b.name}\nToplayıcı: ${b.busy}/${b.pickers} dolu, kuyrukta ${b.queueDepth}\nDoluluk: %${Math.round(util*100)}`;
+  }
+  for (const [id, m] of branchMarkers) if (!seen.has(id)) { m.remove(); branchMarkers.delete(id); }
+}
+
+function renderCouriers(couriers) {
+  const seen = new Set();
+  for (const c of couriers) {
+    seen.add(c.id);
+    let m = courierMarkers.get(c.id);
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'courier-marker';
+      m = new maplibregl.Marker({element: el}).setLngLat([c.loc.lng, c.loc.lat]).addTo(map);
+      courierMarkers.set(c.id, m);
+    }
+    m.setLngLat([c.loc.lng, c.loc.lat]);
+    const el = m.getElement();
+    el.style.background = COURIER_COLORS[c.state] || '#fff';
+    el.title = `${c.id} — ${COURIER_LABELS[c.state] || c.state}\n${(c.distanceM/1000).toFixed(1)} km katetti`;
+    el.style.opacity = c.state === 'off_shift' ? '0.35' : '1';
+  }
+  for (const [id, m] of courierMarkers) if (!seen.has(id)) { m.remove(); courierMarkers.delete(id); }
+}
+
+function renderOrders(orders) {
+  const seen = new Set();
+  for (const o of orders) {
+    seen.add(o.id);
+    let m = orderMarkers.get(o.id);
+    const isNew = !seenOrderIds.has(o.id);
+    seenOrderIds.add(o.id);
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'order-marker' + (isNew ? ' fresh' : '');
+      m = new maplibregl.Marker({element: el}).setLngLat([o.dest.lng, o.dest.lat]).addTo(map);
+      orderMarkers.set(o.id, m);
+    }
+    const el = m.getElement();
+    el.style.background = ORDER_COLORS[o.status] || '#fff';
+    el.title = `${o.id} — ${ORDER_LABELS[o.status] || o.status}\n${o.lines.length} kalem`;
+  }
+  for (const [id, m] of orderMarkers) if (!seen.has(id)) { m.remove(); orderMarkers.delete(id); }
+}
+
+function kpiClass(v, goodMin, warnMin) {
+  if (v >= goodMin) return 'good';
+  if (v >= warnMin) return 'warn';
+  return 'bad';
+}
+
+function renderKPIs(kpi) {
+  const onTime = (kpi.onTimeOfPlaced*100).toFixed(1);
+  const svc = (kpi.serviceRate*100).toFixed(1);
+  const p90 = kpi.p90Delivery ? Math.round(kpi.p90Delivery/6e10) : 0; // Go JSON durations serialize as ns int64
+  const busy = (kpi.courierUtilisation*100).toFixed(0);
+  document.getElementById('kpis').innerHTML = `
+    <div class="kpi ${kpiClass(onTime,80,50)}"><div class="v">%${onTime}</div><div class="l">Zamanında (sipariş bazlı)</div></div>
+    <div class="kpi ${kpiClass(svc,80,50)}"><div class="v">%${svc}</div><div class="l">Servis Oranı</div></div>
+    <div class="kpi"><div class="v">${kpi.delivered}</div><div class="l">Teslim Edilen</div></div>
+    <div class="kpi"><div class="v">${kpi.dropped}</div><div class="l">İptal Edilen</div></div>
+    <div class="kpi"><div class="v">${p90} dk</div><div class="l">p90 Teslim Süresi</div></div>
+    <div class="kpi"><div class="v">%${busy}</div><div class="l">Kurye Doluluğu</div></div>
+  `;
+}
+
+function renderFeed(decisions) {
+  document.getElementById('feed').innerHTML = decisions.map(d => `
+    <div class="feed-item">
+      <span class="id">${d.orderId}</span><span class="time">${new Date(d.decidedAt).toLocaleTimeString('tr-TR')}</span><br>
+      ${escapeHtml(d.summary)}
+    </div>
+  `).join('') || '<div class="feed-item">Henüz karar yok.</div>';
+}
+
+function renderCaveat(prov) {
+  const parts = [];
+  if (prov.placeholderBranches && prov.placeholderBranches.length) parts.push(`${prov.placeholderBranches.length} şube konumu placeholder`);
+  if (prov.trafficModel) parts.push('trafik verisi ölçüm değil, parametrik model');
+  if (prov.syntheticDemand) parts.push('sipariş akışı ve müşteri konumları sentetik');
+  if (prov.syntheticStock) parts.push('stok verisi ERP değil, sentetik');
+  document.getElementById('caveat').innerHTML = '<b>Bu ekrandaki sayılar ölçüm değildir:</b> ' + parts.join(' · ') + '.';
+}
+
+function escapeHtml(s){ return s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+let playing = true;
+let policySynced = false; // sync the dropdown to the running policy once at load,
+                           // then leave it alone -- otherwise a poll landing
+                           // between the user's selection and clicking "Yeniden
+                           // Başlat" silently reverts their choice back to
+                           // whatever is currently running.
+function render(state) {
+  playing = state.playing;
+  document.getElementById('playPauseBtn').textContent = playing ? 'Duraklat' : 'Devam Et';
+  document.getElementById('clock').innerHTML = `<b>${new Date(state.now).toLocaleString('tr-TR')}</b> · ${state.speed}x · ${state.policy}`;
+  syncSpeedButtons(state.speed);
+  if (!policySynced) {
+    document.getElementById('policySelect').value = state.policy.startsWith('batched') ? 'batched' : state.policy;
+    policySynced = true;
+  }
+  renderBranches(state.branches);
+  renderCouriers(state.couriers);
+  renderOrders(state.orders);
+  renderKPIs(state.kpi);
+  renderFeed(state.decisions);
+  renderCaveat(state.provenance);
+}
+
+async function poll() {
+  try {
+    const r = await fetch('/api/state');
+    render(await r.json());
+  } catch (e) { console.error('poll failed', e); }
+}
+setInterval(poll, 400);
+poll();
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+map.on('click', async (e) => {
+  const { lng, lat } = e.lngLat;
+  showToast('Sipariş oluşturuluyor…');
+  try {
+    const r = await fetch('/api/orders', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ lat, lng })
+    });
+    if (!r.ok) { const e = await r.json(); showToast('Hata: ' + e.error); return; }
+    showToast('Yeni sipariş oluşturuldu.');
+    poll();
+  } catch (err) { showToast('Sipariş oluşturulamadı.'); }
+});
+
+document.getElementById('playPauseBtn').onclick = async () => {
+  await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({action: playing ? 'pause' : 'play'})});
+  poll();
+};
+
+async function setSpeed(s) {
+  await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({action:'speed', speed: s})});
+}
+
+document.getElementById('restartBtn').onclick = async () => {
+  const policy = document.getElementById('policySelect').value;
+  const couriers = parseInt(document.getElementById('courierInput').value, 10) || 12;
+  seenOrderIds.clear();
+  for (const [,m] of orderMarkers) m.remove(); orderMarkers.clear();
+  for (const [,m] of courierMarkers) m.remove(); courierMarkers.clear();
+  showToast('Simülasyon yeniden başlatılıyor…');
+  await fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({policy, couriers})});
+  poll();
+};
+</script>
+</body>
+</html>

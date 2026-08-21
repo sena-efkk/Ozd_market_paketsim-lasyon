@@ -25,6 +25,19 @@ Veritabanı, Docker, harita API'si **gerekmez**. Bir senaryo tamamen `-seed`
 ile belirlenir; `internal/store` seed verisini `data/*.json`'dan okur,
 `internal/sim` bunu bellekte simüle eder.
 
+**Canlı dashboard** (harita üzerinde çalışan görsel simülasyon):
+
+```bash
+go run ./cmd/api
+```
+
+`http://localhost:8080` adresini aç. Harita üzerinde 7 gerçek Bursa şubesi,
+hareket eden kuryeler ve siparişler canlı olarak görünür; oynat/duraklat, hız
+(1x–300x), politika (greedy/batched) ve kurye sayısı kontrol edilebilir,
+haritaya tıklayarak yeni sipariş enjekte edilebilir. Sağ panelde canlı KPI'lar
+ve her kararın ("neden bu kurye/şube") gerekçesi akar. Ayrıntılar: [Canlı
+dashboard](#canlı-dashboard) bölümü.
+
 ## Manşet bulgu
 
 ```
@@ -60,9 +73,65 @@ Bu bulgu `internal/sim/scenario_test.go` içinde iki testle sabitlenmiş
 kazanma, biri kaybetme koşulunu doğruluyor. Sadece "kazandığını" test etmek bir
 ölçüm aracını değil, bir iddiayı doğrular; ikisi birden gerçek bir bulgu olur.
 
+## Canlı dashboard
+
+```bash
+go run ./cmd/api
+```
+
+`cmd/api` seçilen politikayı gerçek zamanlı çalıştıran küçük bir HTTP sunucusu;
+`web/index.html` ise tek dosyalık, build adımı gerektirmeyen bir arayüz
+(vanilla JS + MapLibre GL, CDN üzerinden). Bu, plandaki "React + TS + Vite +
+WebSocket" seçiminden **bilinçli bir sapma**:
+
+- **WebSocket yerine HTTP polling** (`GET /api/state`, 400ms'de bir). Jüri
+  önünde bir demo için websocket ile aradaki fark görsel olarak fark edilmez;
+  buna karşılık polling sıfır ek bağımlılık ve çok daha az hata yüzeyi
+  demektir. `internal/branchops.Queue`'ya bunun için gerçek bir mutex eklendi
+  (aşağıya bak) — polling da olsa, dashboard'un okuduğu state artık gerçekten
+  eşzamanlı erişilebiliyor.
+- **React yerine vanilla JS + tek HTML dosyası.** npm/Vite build zincirine
+  bağımlılık yok; `go run ./cmd/api` tek başına yeterli.
+
+**Neler var:** harita üzerinde 7 gerçek Bursa şubesi (yoğunluğa göre
+yeşil/sarı/kırmızı, kuyruk derinliği rozetiyle), kurye durumuna göre renkli
+noktalar (boşta/şubeye gidiyor/şubede bekliyor/müşteriye gidiyor/dönüyor),
+sipariş durumuna göre renkli işaretler — kurye ve sipariş renkleri **kasıtlı
+olarak aynı paleti paylaşır** (mavi=şubeye doğru, sarı=bekliyor, yeşil=yolda),
+böylece kullanıcı tek bir renk diliyle tüm akışı okuyabilir. Sağ panelde canlı
+KPI'lar, politika/kurye-sayısı/hız kontrolleri, ve `Decision.Summary`'den
+gelen son kararların gerekçe akışı (İngilizce — `internal/optimizer/explain.go`
+zaten test edilmiş bu metni üretiyor; Türkçe çeviri istenirse ayrı, düşük
+riskli bir iş olarak yapılabilir). Haritaya tıklamak `Demand.OrderAt` üzerinden
+gerçek dağıtım fonksiyonundan bir sepetle yeni sipariş enjekte eder.
+
+**Kurye vardiyası 7 gün** olarak ayarlı (`cmd/api`'ye özgü, `cmd/sim`'in
+gerçekçi 8 saatlik vardiyasından farklı) — amaç, canlı bir demo oturumunun
+kurye vardiyası bitişiyle donup kalmaması. Ölçüm bu dosyadan değil `cmd/sim`
+'den gelir; `cmd/api` sadece görselleştirme yüzeyidir.
+
+**Dashboard geliştirirken bulunan gerçek hatalar** (hepsi düzeltildi):
+- `internal/branchops.Queue` hiç kilitsizdi — tek goroutine varsayımıyla
+  yazılmıştı. Dashboard aynı state'i eşzamanlı okuyunca gerçek bir data race
+  ortaya çıkardı; `Queue`'ya kendi mutex'i eklendi.
+- Boş bir sipariş listesi Go'da `nil` slice olarak JSON'a `null` serileşiyordu;
+  tarayıcıda `for...of null` patlıyordu. `boundedOrders` artık her zaman boş
+  slice (`[]`) döner.
+- Politika seçici her 400ms'lik pollde sunucudaki *çalışan* politikaya
+  zorla senkronize ediliyordu — kullanıcı yeni bir seçim yapıp "Yeniden
+  Başlat"a basmadan önce bir poll araya girip seçimi sessizce geri alıyordu.
+  Artık sadece ilk yüklemede senkronize ediliyor, sonra kullanıcı seçimine
+  dokunulmuyor.
+- Hız butonlarının "aktif" vurgusu tam tersi bir hataya sahipti: sadece tıklamaları
+  takip ediyordu, sunucudan hiç senkronize edilmiyordu — sayfa yenilendiğinde
+  gerçek hız 150x olsa bile "30x" vurgulu görünüyordu. Bu kontrol anlık
+  uygulandığı (restart gerekmiyor) için tam tersi çözüm doğru: her pollde
+  sunucudan senkronize edilir hale getirildi.
+
 ## Mimari
 
 ```
+cmd/api/main.go          — canlı dashboard sunucusu: HTTP + polling state, oynat/duraklat/hız, sipariş enjeksiyonu
 cmd/sim/main.go          — headless CLI: tek koşu, A/B, yük taraması, JSON çıktısı
 internal/domain/         — struct'lar (Order, Branch, Courier, CostBreakdown...), sıfır bağımlılık
 internal/store/          — seed yükleme + katı doğrulama (data/*.json)
@@ -141,7 +210,11 @@ go test ./... -v
 Öncelik sırasıyla: multi-drop VRP (insertion + 2-opt + simulated annealing) ·
 soğuk zincir hard constraint'i · sipariş bölme (split) · OSRM/Google ile
 kalibre trafik · stock risk skoru (ML) · dynamic rerouting + hysteresis ·
-offline-first katman (bkz. `arastir.txt`) · admin dashboard + WebSocket
-(`cmd/api`, MapLibre) · Prometheus/Grafana.
+offline-first katman (bkz. `arastir.txt`) · Prometheus/Grafana.
+
+**Dashboard'da bilinçli sadeleştirmeler** (istenirse eklenebilir, düşük risk):
+karar açıklama metninin Türkçeye çevrilmesi · gerçek WebSocket (`coder/websocket`)
+· React/TS'e geçiş · kimlik doğrulama/rol yönetimi (şu an herkes tam kontrole
+sahip, tek kullanıcılı demo amaçlı).
 
 Detaylı gerekçeler ve gün-gün plan: yukarıdaki plan dosyasında.

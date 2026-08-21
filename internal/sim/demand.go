@@ -90,10 +90,18 @@ func (d *Demand) NextInterval(now time.Time) time.Duration {
 	return time.Duration(hours * float64(time.Hour))
 }
 
-// Order builds one synthetic order placed at now.
+// Order builds one synthetic order placed at now, at a destination drawn from
+// the seed's demand zones.
 func (d *Demand) Order(now time.Time) domain.Order {
+	return d.OrderAt(now, d.sampleDest())
+}
+
+// OrderAt builds a synthetic order at an explicit destination -- e.g. a point a
+// dashboard user clicked on the map -- while still drawing a realistic basket
+// from the same distribution as generated demand. It shares the same sequence
+// counter as Order, so IDs never collide between generated and injected orders.
+func (d *Demand) OrderAt(now time.Time, dest domain.Point) domain.Order {
 	d.seq++
-	dest := d.sampleDest()
 	return domain.Order{
 		ID:        fmt.Sprintf("ORD-%05d", d.seq),
 		Dest:      dest,
