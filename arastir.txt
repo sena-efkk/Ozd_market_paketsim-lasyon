@@ -8,3 +8,14 @@
 8. Data freshness
 9. Graceful degradation
 10. Eventual consistency
+
+
+---
+ekleme:
+*slot sayısına göre yönlendirme (saat sayısı)
+*o kuryeyi yakınlaştırma özelliği ve rotası 
+*o kuryeyi yakınlaştırdığımda o yolu gösterme ve ne kadar gitmiş ne kadarı kalmış yolun gösterme
+*içeriğe göre yani dictionary yapısına göre(işte dondurma gibi vs şeyler olur öncelikli)market şubesine yönlendirme
+*daha okunaiblir panel koyma yanına ,mesela hangi sipraiş hangi şubeden göster hangi şubeelr yoğun analiz et ve bir sonraki siparişi yoğunluğa göre başka şubeye gönder + trafik yoğunluğuna göre (Google maps api key)
+api key olmadan yapabilmenin yolu.
+*kargoların kuş uçuşu değilde normal yoldan gitmesi (api key)
