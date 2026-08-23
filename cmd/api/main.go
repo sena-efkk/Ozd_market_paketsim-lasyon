@@ -56,10 +56,23 @@ func main() {
 	mux.HandleFunc("POST /api/orders", srv.handleInjectOrder)
 	mux.HandleFunc("POST /api/control", srv.handleControl)
 	mux.HandleFunc("POST /api/reset", srv.handleReset)
-	mux.Handle("/", http.FileServer(http.Dir(*webDir)))
+	mux.Handle("/", noCache(http.FileServer(http.Dir(*webDir))))
 
 	log.Printf("api: serving on http://localhost%s (web=%s data=%s)", *addr, *webDir, *dataDir)
 	log.Fatal(http.ListenAndServe(*addr, mux))
+}
+
+// noCache stops the browser holding on to a stale dashboard.
+//
+// The default FileServer response is cacheable, and during development that
+// means editing web/index.html and reloading shows the OLD page -- which reads
+// exactly like the fix not working, and cost real debugging time before it was
+// spotted. There is nothing to gain from caching a single local HTML file.
+func noCache(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store, must-revalidate")
+		h.ServeHTTP(w, r)
+	})
 }
 
 // server owns the live scenario. Only loop() ever calls Runner.Tick(); the
