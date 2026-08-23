@@ -488,7 +488,7 @@ func TestStructurallyServableAccountsForColdChain(t *testing.T) {
 	far.Branch.ColdCapability = domain.ColdChilled // nobody has a freezer
 	bs := []BranchState{near, far}
 
-	ok, why := e.StructurallyServable(frozenOrder(now), bs)
+	ok, why := e.StructurallyServable(frozenOrder(now), bs, now)
 	if ok {
 		t.Fatal("a frozen basket must be unservable when no branch has a freezer")
 	}
@@ -499,7 +499,69 @@ func TestStructurallyServableAccountsForColdChain(t *testing.T) {
 
 	// The same fixture must still consider an ambient basket servable, or the
 	// check is just rejecting everything.
-	if ok, why := e.StructurallyServable(testOrder(now), bs); !ok {
+	if ok, why := e.StructurallyServable(testOrder(now), bs, now); !ok {
 		t.Errorf("ambient basket should be servable here, got %q", why)
+	}
+}
+
+// --- cold chain time limit -------------------------------------------------
+
+// TestColdChainTimeLimitBoundsTheDeliveryLegOnly pins what the limit measures.
+// Charging it from order placement instead would penalise a long picking queue
+// for melting risk it does not create -- the basket is in a freezer until pickup.
+func TestColdChainTimeLimitBoundsTheDeliveryLegOnly(t *testing.T) {
+	now := noon()
+	near, _ := branchPair(1, 4)
+	near.Branch.ColdCapability = domain.ColdFrozen
+
+	// A long picking queue delays pickup by ~45 minutes but does not lengthen the
+	// ride, so a limit shorter than the total wait must still accept the candidate.
+	for i := 0; i < 3; i++ {
+		near.Queue.Reserve(now, 15*time.Minute)
+	}
+
+	e := testEngine()
+	e.ColdChain = ColdChainLimits{Frozen: 10 * time.Minute}
+	cb := e.Score(frozenOrder(now), near, testCourier("CR-1", nearLoc, now), now)
+	if !cb.Feasible() {
+		t.Fatalf("limit should bound the ride, not the queue wait: %v", cb.Violations)
+	}
+	t.Logf("ride %v under the 10m limit while total wait is %v -- accepted",
+		cb.ToCustomer.Round(time.Second), cb.ETA.Sub(now).Round(time.Second))
+
+	// A limit below the actual ride must reject.
+	e.ColdChain = ColdChainLimits{Frozen: 30 * time.Second}
+	cb = e.Score(frozenOrder(now), near, testCourier("CR-1", nearLoc, now), now)
+	assertRejected(t, cb, "cold_chain_time")
+}
+
+// TestColdChainLimitAppliesPerTier guards that a frozen limit does not silently
+// bind chilled or ambient baskets.
+func TestColdChainLimitAppliesPerTier(t *testing.T) {
+	now := noon()
+	near, _ := branchPair(4, 4)
+	near.Branch.ColdCapability = domain.ColdFrozen
+	c := testCourier("CR-1", nearLoc, now)
+
+	e := testEngine()
+	e.ColdChain = ColdChainLimits{Frozen: 30 * time.Second} // impossibly tight
+
+	if cb := e.Score(frozenOrder(now), near, c, now); cb.Feasible() {
+		t.Error("frozen basket should be rejected by a 30s frozen limit")
+	}
+	if cb := e.Score(chilledOrder(now), near, c, now); !cb.Feasible() {
+		t.Errorf("chilled basket must be unaffected by the frozen limit: %v", cb.Violations)
+	}
+	if cb := e.Score(testOrder(now), near, c, now); !cb.Feasible() {
+		t.Errorf("ambient basket must be unaffected by the frozen limit: %v", cb.Violations)
+	}
+}
+
+func TestColdChainDisabledByDefault(t *testing.T) {
+	if l := (ColdChainLimits{}); l.Enabled() {
+		t.Error("zero limits must be disabled")
+	}
+	if got := testEngine().ColdChain; got.Enabled() {
+		t.Errorf("a fresh engine must have the limit off, got %v", got)
 	}
 }

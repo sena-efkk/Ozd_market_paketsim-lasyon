@@ -145,6 +145,54 @@ kurye vardiyası bitişiyle donup kalmaması. Ölçüm bu dosyadan değil `cmd/s
   uygulandığı (restart gerekmiyor) için tam tersi çözüm doğru: her pollde
   sunucudan senkronize edilir hale getirildi.
 
+## Soğuk zincir zaman sınırı — ölçüldü, ertelenmedi
+
+```bash
+go run ./cmd/sim -coldfrozen 25m -hours 4 -couriers 24   # varsayılan: kapalı
+```
+
+Bu kısıt daha önce "servis oranını öngörülemez şekilde çökertebilir" gerekçesiyle
+roadmap'e bırakılmıştı. Harness varken spekülasyon yapmak gereksiz — ölçtüm, ve
+**sonuç beklentinin tersi**:
+
+| Frozen sınırı | Zamanında/verilen | Servis | Tavan | Ulaşılamaz |
+|---|---|---|---|---|
+| kapalı | 76.1% | 80.6% | 100.0% | 0 |
+| 30 dk | 76.1% | 80.6% | 100.0% | 0 |
+| **25 dk** | **76.1%** | **80.6%** | **100.0%** | **0** |
+| 20 dk | 69.7% | 77.4% | 100.0% | 0 |
+| 15 dk | 71.0% | 76.1% | 98.7% | 2 |
+| 10 dk | 63.9% | 71.0% | 93.5% | 10 |
+
+**25 dakikalık sınır bu coğrafyada tamamen bedava** — her metrikte kapalı haliyle
+birebir aynı. Sebebi ölçülebilir: teslimat bacağı (şubeden kapıya) p50 ≈ 10 dk,
+p90 ≈ 18 dk, ve 125 teslimatın sadece **2'si** 25 dakikayı aşıyor — motor onları da
+daha yakın şubeye yönlendirebiliyor. Kısıt ancak **20 dakikanın altında** gerçek
+maliyet üretmeye, **15 dakikanın altında** siparişleri yapısal olarak ulaşılamaz
+kılmaya başlıyor.
+
+Tabloda 15 dk'nın 20 dk'dan iyi görünmesi **gürültü**: üç seed'de +1.3 / +1.1 /
+−2.9 puan, işaret tutarsız. Tek seed'e bakıp "imkânsız siparişi erken düşürmek
+diğerlerine kapasite açıyor" diye bir mekanizma anlatmak mümkündü — kontrol
+edilmeden yazılsa uydurma bir bulgu olurdu.
+
+**Sınır varsayılan olarak kapalı.** Açmak feasible aday kümesini değiştirir, yani
+her ölçülmüş sayıyı; bu yüzden sessiz bir varsayılan değil, açık bir tercih olması
+gerekiyor. İki test bunu iki yönden bağlıyor:
+`TestColdChainLimitOf25MinutesIsCurrentlyFree` (25 dk hâlâ bedava mı) ve
+`TestTightColdChainLimitDoesBite` (kısıt gerçekten maliyet üretebiliyor mu — yoksa
+ilk test sadece etkisiz bir kodu doğrulamış olurdu).
+
+Birincisi aynı zamanda bir **tripwire**: OSRM devreye girip gerçek yol süreleri
+uzadığında 25 dk bağlamaya başlarsa, bu test kırmızı olur — servis oranında
+açıklanamayan bir düşüş olarak değil.
+
+**Sınır teslim alma anından sayılıyor**, sipariş verilme anından değil. Dondurma
+dolaptan çıkınca erimeye başlar; sınırı sipariş anından saymak, uzun bir toplama
+kuyruğunu yaratmadığı bir risk için cezalandırırdı. Test bunu da sabitliyor
+(`TestColdChainTimeLimitBoundsTheDeliveryLegOnly`): 57 dakikalık toplam bekleme
+varken 10 dakikalık sınır, 2m48s'lik sürüşü kabul ediyor.
+
 ## Loglama ve monitoring
 
 ```bash

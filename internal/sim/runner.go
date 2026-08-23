@@ -348,7 +348,7 @@ func (r *Runner) expireStale(now time.Time) {
 		o.Status = domain.OrderDropped
 		// Attribute the failure. An order no branch could ever fulfil is a
 		// catalogue or coverage gap, not something the policy could have fixed.
-		if ok, why := r.Engine.StructurallyServable(*o, branches); !ok {
+		if ok, why := r.Engine.StructurallyServable(*o, branches, now); !ok {
 			o.DropReason = "unservable: " + why
 			r.unservable++
 		} else {

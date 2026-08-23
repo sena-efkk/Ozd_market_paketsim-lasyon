@@ -25,6 +25,10 @@ type Engine struct {
 	Stock   inventory.Provider
 	Picking branchops.PickingModel
 	Weights Weights
+
+	// ColdChain caps the delivery leg for temperature-sensitive baskets. Zero
+	// (the default) leaves it unconstrained.
+	ColdChain ColdChainLimits
 }
 
 func New(routes routing.Provider, stock inventory.Provider) *Engine {
@@ -108,6 +112,16 @@ func (e *Engine) Score(o domain.Order, bs BranchState, c *domain.Courier, now ti
 		return cb
 	}
 	eta := pickupAt.Add(toCustomer.Duration)
+
+	// Cold chain: the ride from branch to doorstep is what exposes the basket, so
+	// the limit applies to that leg alone. Checked here rather than earlier
+	// because it needs the customer leg, which is not known until now.
+	if limit := e.ColdChain.For(o.ColdTier()); limit > 0 && toCustomer.Duration > limit {
+		cb.Reject("cold_chain_time", fmt.Sprintf(
+			"%s basket would ride %s from %s, over the %s limit",
+			o.ColdTier(), toCustomer.Duration.Round(time.Second), bs.Branch.Name, limit))
+		return cb
+	}
 
 	if eta.After(c.ShiftEnd) {
 		cb.Reject("shift_end", fmt.Sprintf("courier %s goes off shift at %s, ETA is %s",
@@ -200,8 +214,8 @@ func sortCandidates(cs []domain.CostBreakdown) {
 // It exists to keep the metrics honest. An order no branch stocks or covers is a
 // catalogue or coverage problem, and counting it against the dispatcher would
 // credit or blame a policy for something it cannot influence.
-func (e *Engine) StructurallyServable(o domain.Order, branches []BranchState) (bool, string) {
-	zoneFails, stockFails, coldFails := 0, 0, 0
+func (e *Engine) StructurallyServable(o domain.Order, branches []BranchState, refTime time.Time) (bool, string) {
+	zoneFails, stockFails, coldFails, timeFails := 0, 0, 0, 0
 	for _, bs := range branches {
 		if !bs.Branch.Serves(o.Dest) {
 			zoneFails++
@@ -210,6 +224,15 @@ func (e *Engine) StructurallyServable(o domain.Order, branches []BranchState) (b
 		if !bs.Branch.ColdCapability.CanHold(o.ColdTier()) {
 			coldFails++
 			continue
+		}
+		// A cold-chain time limit can make a basket unreachable from a branch no
+		// matter how the fleet behaves, so servability has to account for it --
+		// otherwise these become "dispatch timeout" and get blamed on the policy.
+		if limit := e.ColdChain.For(o.ColdTier()); limit > 0 {
+			if leg, err := e.Routes.Route(bs.Branch.Loc, o.Dest, refTime); err == nil && leg.Duration > limit {
+				timeFails++
+				continue
+			}
 		}
 		if len(e.Stock.Missing(bs.Branch.ID, o.SKUs())) > 0 {
 			stockFails++
@@ -220,8 +243,11 @@ func (e *Engine) StructurallyServable(o domain.Order, branches []BranchState) (b
 	switch {
 	case zoneFails == len(branches):
 		return false, "outside every branch service area"
-	case coldFails > 0 && stockFails == 0 && zoneFails == 0:
+	case coldFails > 0 && stockFails == 0 && zoneFails == 0 && timeFails == 0:
 		return false, fmt.Sprintf("no reachable branch can handle %s goods", o.ColdTier())
+	case timeFails > 0 && stockFails == 0 && zoneFails == 0 && coldFails == 0:
+		return false, fmt.Sprintf("no branch is within the %s cold-chain limit for %s goods",
+			e.ColdChain.For(o.ColdTier()), o.ColdTier())
 	case stockFails > 0 && coldFails == 0 && zoneFails == 0:
 		return false, "no branch carries the whole basket"
 	default:

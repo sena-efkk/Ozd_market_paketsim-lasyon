@@ -4,6 +4,56 @@
 // lets the same engine serve a live deployment.
 package optimizer
 
+import (
+	"fmt"
+	"time"
+
+	"marketpaket/internal/domain"
+)
+
+// ColdChainLimits caps how long a basket may spend in transit, by temperature
+// class, measured FROM PICKUP rather than from when the order was placed. Ice
+// cream starts melting when it leaves the freezer, not when the customer taps
+// "order" -- charging the limit from placement would penalise a long picking
+// queue for a risk it does not create.
+//
+// A zero limit means unconstrained. Both default to zero so the constraint is
+// opt-in: turning it on changes which candidates are feasible and therefore every
+// measured result, so it has to be an explicit choice that gets re-measured
+// rather than a silent default.
+type ColdChainLimits struct {
+	Chilled time.Duration
+	Frozen  time.Duration
+}
+
+// For returns the limit applying to a basket of tier t, or 0 for no limit.
+func (c ColdChainLimits) For(t domain.ColdTier) time.Duration {
+	switch t {
+	case domain.ColdFrozen:
+		return c.Frozen
+	case domain.ColdChilled:
+		return c.Chilled
+	}
+	return 0
+}
+
+// Enabled reports whether any limit is set.
+func (c ColdChainLimits) Enabled() bool { return c.Chilled > 0 || c.Frozen > 0 }
+
+func (c ColdChainLimits) String() string {
+	if !c.Enabled() {
+		return "off"
+	}
+	return fmt.Sprintf("chilled=%s frozen=%s", orNone(c.Chilled), orNone(c.Frozen))
+}
+
+func orNone(d time.Duration) string {
+	if d <= 0 {
+		return "none"
+	}
+	return d.String()
+}
+
 // Weights converts operational costs into comparable penalty points.
 //
 // The unit is "one second of customer waiting". Every other term is expressed

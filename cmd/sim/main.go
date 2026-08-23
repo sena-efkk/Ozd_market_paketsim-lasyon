@@ -47,7 +47,10 @@ func main() {
 		ab        = flag.Bool("ab", false, "run greedy and batched on the same seed and compare")
 		sweep     = flag.String("sweep", "", "comma-separated fleet sizes to sweep both policies over, e.g. 8,12,16,20,24")
 		verbose   = flag.Bool("v", false, "print sample decision explanations")
-		logLevel  = flag.String("log", "off", "order lifecycle logging: off|info|debug. "+
+		coldFroz  = flag.Duration("coldfrozen", 0, "max delivery-leg time for frozen baskets (0 = no limit). "+
+			"Measured from pickup, not from order placement.")
+		coldChil = flag.Duration("coldchilled", 0, "max delivery-leg time for chilled baskets (0 = no limit)")
+		logLevel = flag.String("log", "off", "order lifecycle logging: off|info|debug. "+
 			"Off by default -- a measurement run must not be slowed or altered by logging, "+
 			"and a sweep would emit thousands of lines per fleet size.")
 	)
@@ -75,6 +78,7 @@ func main() {
 		fail(err)
 	}
 	cfg.Logger = logger
+	cfg.ColdChain = optimizer.ColdChainLimits{Chilled: *coldChil, Frozen: *coldFroz}
 
 	if *sweep != "" {
 		if err := runSweep(cfg, *sweep, *out); err != nil {

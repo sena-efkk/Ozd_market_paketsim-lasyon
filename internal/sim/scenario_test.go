@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"marketpaket/internal/domain"
+	"marketpaket/internal/metrics"
+	"marketpaket/internal/optimizer"
 )
 
 func testConfig() Config {
@@ -177,4 +179,66 @@ func runPair(t *testing.T, couriers int) (base, alt struct {
 		}{r.OnTimeOfPlaced, r.CourierUtilisation, r.P90Delivery}
 	}
 	return get("greedy"), get("batched")
+}
+
+// TestColdChainLimitOf25MinutesIsCurrentlyFree turns a measurement into a
+// tripwire.
+//
+// A 25-minute frozen cold-chain limit was expected to be expensive, and measuring
+// it showed the opposite: on this geography it costs nothing at all, because the
+// branch-to-doorstep leg runs p50 ~10min / p90 ~18min and only about 2 deliveries
+// in 125 exceed 25 minutes -- all of which the dispatcher can route to a nearer
+// branch instead.
+//
+// That is a property of the current geography and travel model, NOT a law. When a
+// road-network provider replaces the analytic one, legs get longer and this may
+// start binding. This test exists so that shows up as a failure here rather than
+// as an unexplained drop in service rate later.
+func TestColdChainLimitOf25MinutesIsCurrentlyFree(t *testing.T) {
+	run := func(limit time.Duration) metrics.Report {
+		cfg := testConfig()
+		cfg.Couriers = 24 // enough fleet that capacity is not the binding constraint
+		cfg.ColdChain = optimizer.ColdChainLimits{Frozen: limit}
+		sc, err := NewScenario(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sc.Run()
+	}
+
+	off := run(0)
+	at25 := run(25 * time.Minute)
+
+	t.Logf("no limit: on-time %.1f%% service %.1f%% ceiling %.1f%%",
+		off.OnTimeOfPlaced*100, off.ServiceRate*100, off.ServiceCeiling*100)
+	t.Logf("25m     : on-time %.1f%% service %.1f%% ceiling %.1f%%",
+		at25.OnTimeOfPlaced*100, at25.ServiceRate*100, at25.ServiceCeiling*100)
+
+	if at25.OnTimeOfPlaced != off.OnTimeOfPlaced || at25.ServiceRate != off.ServiceRate {
+		t.Errorf("a 25m frozen limit now costs something: on-time %.1f%%->%.1f%%, service %.1f%%->%.1f%%. "+
+			"Re-measure with `-coldfrozen` across thresholds and update the README table before assuming it is still free.",
+			off.OnTimeOfPlaced*100, at25.OnTimeOfPlaced*100, off.ServiceRate*100, at25.ServiceRate*100)
+	}
+	if at25.DroppedUnservable != 0 {
+		t.Errorf("a 25m limit made %d order(s) structurally unservable", at25.DroppedUnservable)
+	}
+}
+
+// TestTightColdChainLimitDoesBite is the other half: the constraint must be
+// capable of costing something, or the test above is only proving it is inert.
+func TestTightColdChainLimitDoesBite(t *testing.T) {
+	cfg := testConfig()
+	cfg.Couriers = 24
+	cfg.ColdChain = optimizer.ColdChainLimits{Frozen: 5 * time.Minute}
+	sc, err := NewScenario(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := sc.Run()
+	t.Logf("5m limit: on-time %.1f%% service %.1f%% ceiling %.1f%% unservable %d",
+		rep.OnTimeOfPlaced*100, rep.ServiceRate*100, rep.ServiceCeiling*100, rep.DroppedUnservable)
+
+	if rep.ServiceCeiling >= 1.0 {
+		t.Error("a 5-minute frozen limit should put some frozen baskets out of reach entirely")
+	}
 }

@@ -31,6 +31,11 @@ type Config struct {
 	ShiftHours    float64
 	CourierKmh    float64
 
+	// ColdChain caps the delivery leg for temperature-sensitive baskets. Zero
+	// disables it, which is the default: enabling it changes which candidates are
+	// feasible and therefore every measured number.
+	ColdChain optimizer.ColdChainLimits
+
 	// Logger receives order lifecycle events. Nil means no logging, which is the
 	// default for measurement runs: logging must never be able to change a
 	// measured result or slow a sweep.
@@ -99,6 +104,7 @@ func NewScenario(cfg Config) (*Scenario, error) {
 
 	stock := inventory.NewSynthetic(sd, rndStock)
 	eng := optimizer.New(cache, stock)
+	eng.ColdChain = cfg.ColdChain
 
 	var pol optimizer.Policy
 	switch cfg.Policy {
