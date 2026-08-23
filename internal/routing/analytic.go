@@ -39,6 +39,11 @@ func (a *Analytic) Route(from, to domain.Point, depart time.Time) (Leg, error) {
 	return Leg{
 		DistanceM: dist,
 		Duration:  time.Duration(secs * float64(time.Second)),
+		// Two points: this provider knows no road shape. DistanceM is still the
+		// detour-inflated figure, so the drawn line is shorter than the distance
+		// charged -- honest for a model that estimates road length without
+		// knowing the road.
+		Geometry: []domain.Point{from, to},
 	}, nil
 }
 

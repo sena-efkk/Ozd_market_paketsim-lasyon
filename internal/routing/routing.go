@@ -11,6 +11,16 @@ import (
 type Leg struct {
 	DistanceM float64       `json:"distanceM"`
 	Duration  time.Duration `json:"duration"`
+
+	// Geometry is the path actually travelled, origin first and destination
+	// last. Every provider must return at least those two points; an analytic
+	// provider returns exactly them, a road-network provider returns the full
+	// polyline.
+	//
+	// It exists so the courier can be advanced ALONG the route rather than along
+	// the straight line between its endpoints, which is what makes a drawn route
+	// and a "how far along is it" figure mean anything.
+	Geometry []domain.Point `json:"geometry"`
 }
 
 // Provider computes a leg. depart matters because travel time is

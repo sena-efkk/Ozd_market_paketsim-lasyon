@@ -87,6 +87,68 @@ func (r *Runner) DropBreakdown() (unservable, timedOut int) {
 	return r.unservable, r.timedOut
 }
 
+// LegProgress is a courier's live movement, shaped for a dashboard rather than
+// for the optimizer.
+//
+// Travelled and Remaining are pre-split halves of the route, each drawable as a
+// continuous line and sharing the courier's current position, so the client
+// never has to reimplement the polyline arithmetic.
+type LegProgress struct {
+	Travelled   []domain.Point `json:"travelled"`
+	Remaining   []domain.Point `json:"remaining"`
+	Progress    float64        `json:"progress"` // 0..1 of elapsed travel time
+	RemainingM  float64        `json:"remainingM"`
+	RemainingTo time.Duration  `json:"remainingTo"`
+	Destination domain.Point   `json:"destination"`
+	Kind        string         `json:"kind"`              // to_branch | to_customer | returning
+	OrderID     string         `json:"orderId,omitempty"` // empty while returning
+}
+
+// legKinds maps a courier state to the label for the leg it implies. States not
+// listed here have no leg in flight.
+var legKinds = map[domain.CourierState]string{
+	domain.CourierToBranch:   "to_branch",
+	domain.CourierToCustomer: "to_customer",
+	domain.CourierReturning:  "returning",
+}
+
+// CourierLeg reports a courier's movement along its current route. The second
+// result is false when the courier is not travelling -- idle, waiting at a
+// branch, or off shift.
+//
+// Read-only: it neither advances the leg nor touches simulation state, so the
+// dashboard can poll it without perturbing a run.
+func (r *Runner) CourierLeg(courierID string, now time.Time) (LegProgress, bool) {
+	c, ok := r.World.Courier(courierID)
+	if !ok {
+		return LegProgress{}, false
+	}
+	kind, travelling := legKinds[c.State]
+	if !travelling {
+		return LegProgress{}, false
+	}
+	l, ok := r.legs[courierID]
+	if !ok {
+		return LegProgress{}, false
+	}
+
+	f := l.progress(now)
+	travelled, remaining := l.path.Split(f)
+	lp := LegProgress{
+		Travelled:   travelled,
+		Remaining:   remaining,
+		Progress:    f,
+		RemainingM:  l.distM * (1 - f),
+		RemainingTo: time.Duration(float64(l.dur) * (1 - f)),
+		Destination: l.to,
+		Kind:        kind,
+	}
+	if kind != "returning" {
+		lp.OrderID = c.AssignmentID
+	}
+	return lp, true
+}
+
 func (r *Runner) spawnArrivals(now time.Time) {
 	// A loop, not an if: at high simulated speed several arrivals can fall
 	// inside one tick, and dropping the extras would quietly reduce the load.
@@ -214,9 +276,14 @@ func (r *Runner) legFor(c *domain.Courier, dst domain.Point, now time.Time) *leg
 	}
 	l, err := startLeg(r.Routes, c, dst, now)
 	if err != nil {
-		// The analytic provider cannot fail; a network backend can. Treat it as
-		// a zero-length leg so the courier is not stranded mid-run.
-		l = &leg{from: c.Loc, to: dst, depart: now}
+		// The analytic provider cannot fail; a network backend can. Treat it as a
+		// zero-duration hop straight to the destination so the courier is not
+		// stranded mid-run.
+		l = &leg{
+			path:   domain.NewPolyline([]domain.Point{c.Loc, dst}),
+			to:     dst,
+			depart: now,
+		}
 	}
 	r.legs[c.ID] = l
 	return l

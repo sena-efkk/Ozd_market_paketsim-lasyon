@@ -18,11 +18,12 @@ import (
 // wrong. Swapping in a road-network provider makes the divergence genuine, and
 // then it is worth measuring.
 type leg struct {
-	from, to domain.Point
-	depart   time.Time
-	dur      time.Duration
-	distM    float64
-	movedM   float64 // distance already credited to the courier
+	path   domain.Polyline // the route actually followed, origin first
+	to     domain.Point    // destination, kept for cheap identity checks
+	depart time.Time
+	dur    time.Duration
+	distM  float64 // distance charged by the provider, not necessarily path length
+	movedM float64 // distance already credited to the courier
 }
 
 func (l *leg) progress(now time.Time) float64 {
@@ -45,7 +46,11 @@ func (l *leg) arrived(now time.Time) bool { return !now.Before(l.depart.Add(l.du
 // since the last tick.
 func (l *leg) advance(c *domain.Courier, now time.Time) {
 	f := l.progress(now)
-	c.Loc = domain.Interpolate(l.from, l.to, f)
+	c.Loc = l.path.At(f)
+	// Distance credited follows the provider's DistanceM, not the drawn path
+	// length. For the analytic provider those differ -- the two-point path is a
+	// chord while DistanceM carries the detour factor -- and the charged figure
+	// is the one every metric and cost term is expressed in.
 	target := l.distM * f
 	if d := target - l.movedM; d > 0 {
 		c.DistanceM += d
@@ -59,7 +64,19 @@ func startLeg(p routing.Provider, c *domain.Courier, dst domain.Point, now time.
 	if err != nil {
 		return nil, err
 	}
-	return &leg{from: c.Loc, to: dst, depart: now, dur: r.Duration, distM: r.DistanceM}, nil
+	geom := r.Geometry
+	if len(geom) < 2 {
+		// A provider is required to return both endpoints; fall back rather than
+		// stranding the courier on a malformed response.
+		geom = []domain.Point{c.Loc, dst}
+	}
+	return &leg{
+		path:   domain.NewPolyline(geom),
+		to:     dst,
+		depart: now,
+		dur:    r.Duration,
+		distM:  r.DistanceM,
+	}, nil
 }
 
 // SpawnCouriers creates n couriers spread across the branches, each starting at
