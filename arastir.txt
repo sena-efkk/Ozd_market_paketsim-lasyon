@@ -19,3 +19,4 @@ ekleme:
 *daha okunaiblir panel koyma yanına ,mesela hangi sipraiş hangi şubeden göster hangi şubeelr yoğun analiz et ve bir sonraki siparişi yoğunluğa göre başka şubeye gönder + trafik yoğunluğuna göre (Google maps api key)
 api key olmadan yapabilmenin yolu.
 *kargoların kuş uçuşu değilde normal yoldan gitmesi (api key)
+*iptal edilen siparişler neden iptal ediliyor ? anlayamadım çok fazla cunku sayısı ?

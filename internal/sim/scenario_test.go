@@ -86,14 +86,16 @@ func TestPolicyDoesNotPerturbDemand(t *testing.T) {
 // couriers scarce, which is the only condition under which trading assignments
 // globally can pay for the window's latency.
 func TestBatchedWinsUnderContention(t *testing.T) {
-	// 12 couriers puts the real Bursa geography at ~76% fleet utilisation, the
-	// threshold moves with branch count/positions/picker capacity, so it is
-	// re-derived with `go run ./cmd/sim -sweep` whenever the seed data changes
-	// rather than guessed.
-	base, alt := runPair(t, 12)
+	// 8 couriers puts this 2h window at ~76% fleet utilisation. The number is not
+	// guessed: it is re-derived with `go run ./cmd/sim -sweep -hours 2` whenever
+	// the seed data changes, because branch positions, service radii and picker
+	// capacity all move the contention point. Better-spread branches mean shorter
+	// trips, which means the same fleet is less busy.
+	const couriers = 8
+	base, alt := runPair(t, couriers)
 	d := (alt.OnTimeOfPlaced - base.OnTimeOfPlaced) * 100
-	t.Logf("10 couriers (%.0f%% busy): greedy %.1f%% on-time, batched %.1f%% (%+.1f pts), p90 %.0fm -> %.0fm",
-		base.CourierUtilisation*100, base.OnTimeOfPlaced*100, alt.OnTimeOfPlaced*100, d,
+	t.Logf("%d couriers (%.0f%% busy): greedy %.1f%% on-time, batched %.1f%% (%+.1f pts), p90 %.0fm -> %.0fm",
+		couriers, base.CourierUtilisation*100, base.OnTimeOfPlaced*100, alt.OnTimeOfPlaced*100, d,
 		base.P90Delivery.Minutes(), alt.P90Delivery.Minutes())
 
 	if base.CourierUtilisation < 0.70 {
@@ -111,10 +113,11 @@ func TestBatchedWinsUnderContention(t *testing.T) {
 // pin. The batching window is pure added latency when nothing is contended, and a
 // harness that could only ever confirm the new policy would not be a measurement.
 func TestGreedyWinsWhenFleetIsIdle(t *testing.T) {
-	base, alt := runPair(t, 32)
+	const couriers = 32 // ~39% utilisation in this 2h window; see -sweep -hours 2
+	base, alt := runPair(t, couriers)
 	d := (alt.OnTimeOfPlaced - base.OnTimeOfPlaced) * 100
-	t.Logf("32 couriers (%.0f%% busy): greedy %.1f%% on-time, batched %.1f%% (%+.1f pts)",
-		base.CourierUtilisation*100, base.OnTimeOfPlaced*100, alt.OnTimeOfPlaced*100, d)
+	t.Logf("%d couriers (%.0f%% busy): greedy %.1f%% on-time, batched %.1f%% (%+.1f pts)",
+		couriers, base.CourierUtilisation*100, base.OnTimeOfPlaced*100, alt.OnTimeOfPlaced*100, d)
 
 	if base.CourierUtilisation > 0.60 {
 		t.Skipf("fixture is more contended than intended (%.0f%% busy); widen the fleet",

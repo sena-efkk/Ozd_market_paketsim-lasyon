@@ -1,12 +1,14 @@
 {
-  "_WARNING": "PLACEHOLDER. District-level approximations for Bursa, used only to sample SYNTHETIC customer locations. No real customer address is or should be stored in this repo.",
-  "_droppedZone": "Gorukle was removed: with the current placeholder branch set it sits outside every service radius, so 8% of demand would be undeliverable by geometry. That would pollute the dropped-order metric, which must measure optimizer failure and not geographic impossibility. Out-of-zone demand belongs behind an explicit flag, not in the baseline.",
+  "_WARNING": "PLACEHOLDER. Approximate neighbourhood centres in Bursa, used only to sample SYNTHETIC customer locations. No real customer address is or should be stored in this repo. Replace with anonymised real order density when that becomes available -- the DemandSource interface absorbs the change.",
   "_note": "weight is the relative share of order volume. Sampling draws a zone by weight, then a point uniformly inside radiusM.",
+  "_rewriteReason": "Rewritten after the real branch coordinates landed. The previous zone set was written for the earlier PLACEHOLDER branch positions (all clustered around lng 28.99-29.11), and against the real footprint it left FOUR of seven branches (BR-03 Ozluce, BR-04 Gecit, BR-05 OzdilekPark, BR-07 Balat) unable to reach any zone at all -- BR-01 alone covered every zone and won most orders, so the optimizer had almost no branch choice to make. That silently gutted the project's central question. The zones below are real western Nilufer neighbourhoods (Ozluce, Besevler, Gorukle, Balat) placed to match where the actual stores are, on the plain reasoning that people live near the supermarkets that serve them. Verified: 0 dead branches, and 6 of 7 zones have 2+ competing branches. Guarded by TestNoBranchIsStranded and TestMostDemandHasBranchChoice.",
   "zones": [
-    { "id": "Z-NIL-MERKEZ",  "name": "Nilufer Merkez",   "center": { "lat": 40.2130, "lng": 28.9950 }, "radiusM": 2500, "weight": 34 },
-    { "id": "Z-NIL-OZLUCE",  "name": "Ozluce / Beskoprü","center": { "lat": 40.2020, "lng": 29.0050 }, "radiusM": 2000, "weight": 18 },
-    { "id": "Z-OSM-MERKEZ",  "name": "Osmangazi Merkez", "center": { "lat": 40.1890, "lng": 29.0600 }, "radiusM": 2600, "weight": 22 },
-    { "id": "Z-OSM-SOGANLI", "name": "Soganli",          "center": { "lat": 40.1810, "lng": 29.0350 }, "radiusM": 1800, "weight": 9  },
-    { "id": "Z-YIL-MERKEZ",  "name": "Yildirim Merkez",  "center": { "lat": 40.1950, "lng": 29.1080 }, "radiusM": 2600, "weight": 17 }
+    { "id": "Z-NIL-MERKEZ",   "name": "Nilufer Merkez",     "center": { "lat": 40.2130, "lng": 28.9950 }, "radiusM": 2500, "weight": 20 },
+    { "id": "Z-NIL-OZLUCE",   "name": "Ozluce / Beskopru",  "center": { "lat": 40.2100, "lng": 28.9200 }, "radiusM": 2200, "weight": 14 },
+    { "id": "Z-NIL-BESEVLER", "name": "Besevler",           "center": { "lat": 40.2200, "lng": 28.9450 }, "radiusM": 2000, "weight": 12 },
+    { "id": "Z-NIL-GORUKLE",  "name": "Gorukle",            "center": { "lat": 40.2270, "lng": 28.8850 }, "radiusM": 2200, "weight": 8  },
+    { "id": "Z-NIL-BALAT",    "name": "Balat / Gecit",      "center": { "lat": 40.2420, "lng": 28.9560 }, "radiusM": 2000, "weight": 11 },
+    { "id": "Z-OSM-MERKEZ",   "name": "Osmangazi Merkez",   "center": { "lat": 40.1950, "lng": 29.0450 }, "radiusM": 2600, "weight": 18 },
+    { "id": "Z-YIL-MERKEZ",   "name": "Yildirim Merkez",    "center": { "lat": 40.1950, "lng": 29.1080 }, "radiusM": 2600, "weight": 17 }
   ]
 }

@@ -2,6 +2,7 @@
   "_source": "Real Bursa Özdilek branch coordinates provided by the user (2026-08-21), replacing the earlier district-level placeholders.",
   "_capacityMultiplierNote": "The source data gave a 'capacity_multiplier' per branch instead of a picker count. pickers = round(4 * capacity_multiplier), 4 chosen as a plausible mid-size hypermarket picker headcount so the multiplier's relative ordering (0.7..1.5) maps onto a believable 3..6 range.",
   "_basePrepTimeNote": "base_prep_time_minutes from the source maps directly to domain.Branch.BasePrepTime -- the fixed intake/cart/bagging overhead PickingModel adds per-line/per-unit effort on top of. It now varies per branch instead of being one global constant.",
+  "_br06RadiusNote": "BR-06 Kaplikaya was widened from 6000m to 7500m. At 6000m it fell 6.91km short of the Osmangazi Merkez zone centre (weight 18) by 0.9km, leaving that zone with only BR-01 and therefore no branch decision to make. A wider radius on a hypermarket serving the sparser eastern side is standard practice -- lower customer density per km2 means covering more area to reach the same volume.",
   "_serviceRadiusNote": "serviceRadiusM and openFromHour/openToHour were not in the source data and were assigned here: radius reflects branch format and isolation (BR-01 and BR-06 sit apart from the rest and need a wider radius to cover their nearest demand zones; the BR-02/03/04/05/07 cluster is only 1.7-6km apart and gets tighter, overlapping radii so branch selection stays a real decision; BR-07 is the smallest-format store and gets the tightest radius). Verified against data/demand_zones.json: every zone is covered by more than one branch (see TestEveryDemandZoneIsServable, TestBranchServiceAreasOverlap).",
   "branches": [
     {
@@ -64,7 +65,7 @@
       "name": "Kaplıkaya Hipermarket",
       "placeholder": false,
       "loc": { "lat": 40.1818, "lng": 29.1245 },
-      "serviceRadiusM": 6000,
+      "serviceRadiusM": 7500,
       "pickers": 3,
       "basePrepMinutes": 10,
       "openFromHour": 9,

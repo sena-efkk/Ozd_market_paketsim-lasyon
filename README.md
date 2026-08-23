@@ -41,19 +41,22 @@ dashboard](#canlı-dashboard) bölümü.
 ## Manşet bulgu
 
 ```
-go run ./cmd/sim -sweep 8,10,12,14,16,18,20,24 -hours 4
+go run ./cmd/sim -sweep 6,8,10,12,16,20,24,28,32 -hours 4
 ```
 
 | Kurye | Doluluk | greedy zamanında | batched zamanında | fark | greedy p90 | batched p90 |
 |---:|---:|---:|---:|---:|---:|---:|
-| 8  | 87% | 16.8% | 60.6% | **+43.9** | 104.3 dk | 33.9 dk |
-| 12 | 83% | 35.5% | 76.8% | **+41.3** | 66.4 dk | 36.6 dk |
-| 16 | 72% | 82.6% | 88.4% | +5.8 | 36.8 dk | 34.9 dk |
-| 18 | 62% | 92.9% | 91.6% | -1.3 | 28.2 dk | 31.2 dk |
-| 24 | 45% | 94.2% | 92.9% | -1.3 | 27.6 dk | 27.5 dk |
+| 6  | 87% | 4.5% | 31.6% | **+27.1** | 145.0 dk | 37.0 dk |
+| 8  | 88% | 7.1% | 40.0% | **+32.9** | 118.0 dk | 40.4 dk |
+| 12 | 86% | 11.6% | 54.8% | **+43.2** | 115.0 dk | 42.1 dk |
+| 16 | 82% | 18.1% | 54.2% | **+36.1** | 91.9 dk | 50.1 dk |
+| 20 | 78% | 37.4% | 66.5% | +29.0 | 69.8 dk | 52.1 dk |
+| 24 | 63% | 74.2% | 78.1% | +3.9 | 40.9 dk | 42.5 dk |
+| 28 | 57% | 83.9% | 83.2% | -0.6 | 40.0 dk | 38.6 dk |
+| 32 | 50% | 86.5% | 85.8% | -0.6 | 36.6 dk | 37.8 dk |
 
 **Batching sabit olarak "daha iyi" değil — filo doluluğuna göre yön değiştiren
-bir etki.** Kesişim noktası ~%65 doluluk civarında:
+bir etki.** Kesişim noktası ~%59 doluluk civarında:
 
 - **Doluluk düşükken (filo boşken) greedy kazanır.** 90 saniyelik toplu pencere
   saf gecikme maliyeti; çözülecek bir çekişme yoksa karşılığı da yok.
@@ -61,9 +64,18 @@ bir etki.** Kesişim noktası ~%65 doluluk civarında:
   kaynağa dönüştüğünde, greedy'nin "ilk gelen kuryeyi kapar" davranışı sonraki
   siparişi kilitliyor; Hungarian algoritması ile global atama bunu önlüyor.
 - **En çarpıcı fark ortalamada değil, kuyrukta (p90'da).** Taranan aralıkta
-  greedy'nin p90'ı 77 dakika oynarken (28→104 dk) batched'in p90'ı sadece 14
-  dakika oynuyor (28→41 dk). Batching bir hız değil, bir **istikrar**
-  mekanizması: müşterinin fark ettiği en kötü durum performansı.
+  greedy'nin p90'ı 108 dakika oynarken (37→145 dk) batched'in p90'ı sadece 15
+  dakika oynuyor (37→52 dk) — yüke duyarlılıkta ~7 kat fark. Batching bir hız
+  değil, bir **istikrar** mekanizması: müşterinin fark ettiği en kötü durum
+  performansı.
+
+> Bu sayılar, gerçek şube koordinatları geldikten sonra talep bölgelerinin
+> düzeltilmesiyle **yeniden ölçüldü** (kesişim önce ~%68 raporlanmıştı). Sebep:
+> talep bölgeleri eski placeholder koordinatlara göre yazılmıştı ve gerçek
+> coğrafyada 7 şubenin 4'ü hiçbir bölgeye ulaşamıyordu — BR-01 tek başına
+> neredeyse tüm siparişleri kazanıyor, motorun seçeceği bir şey kalmıyordu.
+> Bulgunun yönü ve büyüklüğü korundu, hatta mutlak fark büyüdü. Detay:
+> `data/demand_zones.json` içindeki `_rewriteReason`.
 
 Operasyonel sonuç: sabit bir batching penceresi yerine **yük-uyarlamalı bir
 pencere** (doluluk düşükken ~0, yükseldikçe genişleyen) doğru tasarım.
@@ -202,8 +214,16 @@ go test ./... -v
   "çalmaması" gerektiği.
 - `internal/sim/scenario_test.go` — determinizm, politikanın talep akışını
   bozmadığı, ve yukarıdaki manşet bulgunun iki yönü.
-- `internal/store/seed_test.go` — şube servis alanlarının kasıtlı çakıştığı
-  (`TestBranchServiceAreasOverlap`), yoksa şube seçimi trivialleşir.
+- `internal/store/seed_test.go` — coğrafyanın optimizasyona gerçekten seçenek
+  bıraktığı: şube alanlarının kasıtlı çakışması (`TestBranchServiceAreasOverlap`),
+  hiçbir şubenin talebe ulaşamaz durumda olmaması (`TestNoBranchIsStranded`), ve
+  talep ağırlığının en az %80'inin 2+ şubeden erişilebilir olması
+  (`TestMostDemandHasBranchChoice`).
+
+  Son ikisi sonradan eklendi, çünkü ilk ikisi gerçek bir hatayı kaçırdı: gerçek
+  şube koordinatları gelince 4 şube talebin dışında kaldı ama test paketi yeşil
+  kaldı — kimse *şube tarafından* bakmıyordu. Bölge→şube kapsamı ve şube→şube
+  çakışması ikisi de sağlıklı görünürken şubelerin yarısı ölü olabiliyor.
 
 ## Kapsam dışı (bilinçli, roadmap)
 

@@ -18,8 +18,21 @@ func (r Report) Render() string {
 
 	fmt.Fprintf(&b, "orders            %d spawned, %d delivered, %d in flight, %d pending, %d dropped\n",
 		r.Spawned, r.Delivered, r.InFlight, r.Pending, r.Dropped)
-	fmt.Fprintf(&b, "on time           %.1f%% (%d of %d delivered)\n", r.OnTimeRate*100, r.OnTime, r.Delivered)
-	fmt.Fprintf(&b, "service rate      %.1f%%\n", r.ServiceRate*100)
+	// Placed-basis first: it is the number a customer would recognise, and unlike
+	// the delivered-basis rate it cannot be flattered by abandoning the orders
+	// that were going to be late. Both are shown so the gap between them is
+	// visible rather than hidden.
+	fmt.Fprintf(&b, "on time / placed  %.1f%% (%d of %d orders placed)\n",
+		r.OnTimeOfPlaced*100, r.OnTime, r.Spawned)
+	fmt.Fprintf(&b, "on time / delivd  %.1f%% (%d of %d delivered)\n",
+		r.OnTimeRate*100, r.OnTime, r.Delivered)
+	fmt.Fprintf(&b, "service rate      %.1f%% (ceiling %.1f%%: %d order(s) no branch could fulfil)\n",
+		r.ServiceRate*100, r.ServiceCeiling*100, r.DroppedUnservable)
+	// Split the drops: only the timeout half is something a policy change can
+	// move. Reporting one total invites blaming the dispatcher for a catalogue
+	// or coverage gap it cannot influence.
+	fmt.Fprintf(&b, "dropped           %d total = %d unservable + %d dispatch timeout\n",
+		r.Dropped, r.DroppedUnservable, r.DroppedTimeout)
 	fmt.Fprintf(&b, "delivery time     mean %s / p50 %s / p90 %s / max %s\n",
 		dur(r.MeanDelivery), dur(r.P50Delivery), dur(r.P90Delivery), dur(r.MaxDelivery))
 	if r.Late > 0 {

@@ -75,6 +75,67 @@ func TestEveryDemandZoneIsServable(t *testing.T) {
 	}
 }
 
+// TestNoBranchIsStranded catches the failure the two tests above both missed: a
+// branch that cannot reach any demand zone at all.
+//
+// Zone-to-branch coverage and branch-to-branch overlap can both look perfectly
+// healthy while several branches sit outside all demand. That happened for real
+// here -- when the real branch coordinates replaced the placeholders, four of
+// seven branches went stranded and BR-01 quietly won almost every order. The
+// suite stayed green throughout, because nothing asserted from the branch's side.
+func TestNoBranchIsStranded(t *testing.T) {
+	s, err := LoadSeed(dataDir)
+	if err != nil {
+		t.Fatalf("LoadSeed: %v", err)
+	}
+	for _, b := range s.Branches {
+		var reach []string
+		for _, z := range s.Zones {
+			if domain.HaversineM(b.Loc, z.Center) <= b.ServiceRadiusM {
+				reach = append(reach, z.ID)
+			}
+		}
+		if len(reach) == 0 {
+			t.Errorf("branch %s (%s) cannot reach any demand zone: it can never win an order, "+
+				"so the geography gives the optimizer less choice than the branch count suggests",
+				b.ID, b.Name)
+			continue
+		}
+		t.Logf("branch %-6s reaches %d zone(s): %v", b.ID, len(reach), reach)
+	}
+}
+
+// TestMostDemandHasBranchChoice pins the condition that makes branch selection a
+// real decision rather than a lookup: most order volume must be reachable from
+// more than one branch. With single-branch coverage the optimizer has nothing to
+// weigh, and any "which branch and why" result is vacuous.
+func TestMostDemandHasBranchChoice(t *testing.T) {
+	s, err := LoadSeed(dataDir)
+	if err != nil {
+		t.Fatalf("LoadSeed: %v", err)
+	}
+	var total, contested float64
+	for _, z := range s.Zones {
+		n := 0
+		for _, b := range s.Branches {
+			if domain.HaversineM(b.Loc, z.Center) <= b.ServiceRadiusM {
+				n++
+			}
+		}
+		total += z.Weight
+		if n >= 2 {
+			contested += z.Weight
+		} else {
+			t.Logf("zone %-14s (weight %.0f) has only %d branch: no choice to make", z.ID, z.Weight, n)
+		}
+	}
+	share := contested / total
+	t.Logf("%.0f%% of demand weight is reachable from 2+ branches", share*100)
+	if share < 0.80 {
+		t.Errorf("only %.0f%% of demand has a branch choice; branch selection is mostly forced", share*100)
+	}
+}
+
 func TestStrictDecodeRejectsTypo(t *testing.T) {
 	dir := t.TempDir()
 	copyFile(t, filepath.Join(dataDir, "skus.json"), filepath.Join(dir, "skus.json"))
