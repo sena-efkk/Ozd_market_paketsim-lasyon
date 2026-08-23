@@ -1,0 +1,46 @@
+# Standalone OSRM stack. Deliberately NOT part of a main docker-compose.yml:
+# `go run ./cmd/sim` and `go run ./cmd/api` must keep working with zero
+# infrastructure (the -route flag defaults to "analytic"), and this file is only
+# needed when explicitly opting into `-route osrm`.
+#
+# Usage (from the project root):
+#   mkdir -p osrm-data
+#   curl -L -o osrm-data/turkey-latest.osm.pbf https://download.geofabrik.de/europe/turkey-latest.osm.pbf
+#   docker compose -f docker-compose.osrm.yml run --rm osrm-extract
+#   docker compose -f docker-compose.osrm.yml run --rm osrm-partition
+#   docker compose -f docker-compose.osrm.yml run --rm osrm-customize
+#   docker compose -f docker-compose.osrm.yml up -d osrm-routed
+#   curl "http://localhost:5000/route/v1/driving/28.995,40.213;29.045,40.195"
+#
+# Then: go run ./cmd/sim -route osrm -sweep 6,8,12,16,20,24,28,32 -hours 4
+
+services:
+  # Each step below re-runs osrm-backend's CLI tools against the same bind-mounted
+  # directory in sequence (extract -> partition -> customize), matching the MLD
+  # pipeline OSRM documents. They are separate services rather than one script so
+  # a failure at any step is visible as that step's container exiting non-zero.
+  osrm-extract:
+    image: ghcr.io/project-osrm/osrm-backend
+    volumes:
+      - ./osrm-data:/data
+    command: osrm-extract -p /opt/car.lua /data/turkey-latest.osm.pbf
+
+  osrm-partition:
+    image: ghcr.io/project-osrm/osrm-backend
+    volumes:
+      - ./osrm-data:/data
+    command: osrm-partition /data/turkey-latest.osrm
+
+  osrm-customize:
+    image: ghcr.io/project-osrm/osrm-backend
+    volumes:
+      - ./osrm-data:/data
+    command: osrm-customize /data/turkey-latest.osrm
+
+  osrm-routed:
+    image: ghcr.io/project-osrm/osrm-backend
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./osrm-data:/data
+    command: osrm-routed --algorithm mld /data/turkey-latest.osrm

@@ -47,6 +47,8 @@ func main() {
 		ab        = flag.Bool("ab", false, "run greedy and batched on the same seed and compare")
 		sweep     = flag.String("sweep", "", "comma-separated fleet sizes to sweep both policies over, e.g. 8,12,16,20,24")
 		verbose   = flag.Bool("v", false, "print sample decision explanations")
+		route     = flag.String("route", def.RouteProvider, "routing backend: analytic (default, no network) or osrm")
+		osrmURL   = flag.String("osrm-url", def.OSRMBaseURL, "osrm-routed base URL, used when -route=osrm")
 		coldFroz  = flag.Duration("coldfrozen", 0, "max delivery-leg time for frozen baskets (0 = no limit). "+
 			"Measured from pickup, not from order placement.")
 		coldChil = flag.Duration("coldchilled", 0, "max delivery-leg time for chilled baskets (0 = no limit)")
@@ -79,6 +81,8 @@ func main() {
 	}
 	cfg.Logger = logger
 	cfg.ColdChain = optimizer.ColdChainLimits{Chilled: *coldChil, Frozen: *coldFroz}
+	cfg.RouteProvider = *route
+	cfg.OSRMBaseURL = *osrmURL
 
 	if *sweep != "" {
 		if err := runSweep(cfg, *sweep, *out); err != nil {

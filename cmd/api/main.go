@@ -49,12 +49,14 @@ func main() {
 	dataDir := flag.String("data", "data", "seed data directory")
 	logLevel := flag.String("log", "info", "log level: debug|info|warn|error")
 	logFormat := flag.String("logformat", "text", "log format: text|json")
+	route := flag.String("route", "analytic", "routing backend: analytic (default, no network) or osrm")
+	osrmURL := flag.String("osrm-url", "http://localhost:5000", "osrm-routed base URL, used when -route=osrm")
 	flag.Parse()
 
 	logger := obs.New(obs.Options{Level: parseLevel(*logLevel), Format: *logFormat})
 	slog.SetDefault(logger)
 
-	srv, err := newServer(*dataDir, logger)
+	srv, err := newServer(*dataDir, logger, *route, *osrmURL)
 	if err != nil {
 		logger.Error("startup failed", "error", err)
 		os.Exit(1)
@@ -74,7 +76,7 @@ func main() {
 	logger.Info("server starting",
 		obs.KeyEvent, obs.EventServerStart,
 		"addr", *addr, "web", *webDir, "data", *dataDir,
-		"logLevel", *logLevel,
+		"logLevel", *logLevel, "route", *route,
 	)
 	if err := http.ListenAndServe(*addr, handler); err != nil {
 		logger.Error("server stopped", "error", err)
@@ -114,6 +116,8 @@ func noCache(h http.Handler) http.Handler {
 // concurrent access independent of the ticking goroutine.
 type server struct {
 	dataDir string
+	route   string // "analytic" or "osrm", fixed for the process lifetime
+	osrmURL string
 	log     *slog.Logger
 	metrics *obs.Registry
 
@@ -124,8 +128,8 @@ type server struct {
 	paused atomic.Bool
 }
 
-func newServer(dataDir string, log *slog.Logger) (*server, error) {
-	s := &server{dataDir: dataDir, log: log, metrics: obs.NewRegistry()}
+func newServer(dataDir string, log *slog.Logger, route, osrmURL string) (*server, error) {
+	s := &server{dataDir: dataDir, route: route, osrmURL: osrmURL, log: log, metrics: obs.NewRegistry()}
 	s.speed.Store(30)
 	if err := s.reset(liveConfig(dataDir, "greedy", 12, 42)); err != nil {
 		return nil, err
@@ -149,6 +153,8 @@ func liveConfig(dataDir, policy string, couriers int, seed int64) sim.Config {
 
 func (s *server) reset(cfg sim.Config) error {
 	cfg.Logger = s.log
+	cfg.RouteProvider = s.route
+	cfg.OSRMBaseURL = s.osrmURL
 	sc, err := sim.NewScenario(cfg)
 	if err != nil {
 		return err

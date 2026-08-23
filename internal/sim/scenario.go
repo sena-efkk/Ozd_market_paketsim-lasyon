@@ -36,6 +36,13 @@ type Config struct {
 	// feasible and therefore every measured number.
 	ColdChain optimizer.ColdChainLimits
 
+	// RouteProvider selects the routing backend: "analytic" (default, no network)
+	// or "osrm" (real road geometry from a self-hosted osrm-routed). Changing it
+	// changes every distance and duration in the system, so it defaults to the
+	// zero-infrastructure option rather than silently requiring Docker.
+	RouteProvider string
+	OSRMBaseURL   string
+
 	// Logger receives order lifecycle events. Nil means no logging, which is the
 	// default for measurement runs: logging must never be able to change a
 	// measured result or slow a sweep.
@@ -59,6 +66,8 @@ func DefaultConfig() Config {
 		Tick:          DefaultTick,
 		ShiftHours:    8,
 		CourierKmh:    routing.DefaultSpeedKmh,
+		RouteProvider: "analytic",
+		OSRMBaseURL:   "http://localhost:5000",
 	}
 }
 
@@ -98,9 +107,11 @@ func NewScenario(cfg Config) (*Scenario, error) {
 	rndStock := rand.New(rand.NewSource(cfg.Seed))
 	rndDemand := rand.New(rand.NewSource(cfg.Seed ^ 0x5DEECE66D))
 
-	analytic := routing.NewAnalytic()
-	analytic.SpeedKmh = cfg.CourierKmh
-	cache := routing.NewCache(analytic)
+	base, err := newRouteProvider(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cache := routing.NewCache(base)
 
 	stock := inventory.NewSynthetic(sd, rndStock)
 	eng := optimizer.New(cache, stock)
@@ -140,6 +151,23 @@ func NewScenario(cfg Config) (*Scenario, error) {
 			SyntheticStock:      true,
 		},
 	}, nil
+}
+
+// newRouteProvider builds the routing backend named by cfg.RouteProvider.
+func newRouteProvider(cfg Config) (routing.Provider, error) {
+	switch cfg.RouteProvider {
+	case "", "analytic":
+		a := routing.NewAnalytic()
+		a.SpeedKmh = cfg.CourierKmh
+		return a, nil
+	case "osrm":
+		if cfg.OSRMBaseURL == "" {
+			return nil, fmt.Errorf("scenario: -route osrm needs an OSRM base URL")
+		}
+		return routing.NewOSRM(cfg.OSRMBaseURL), nil
+	default:
+		return nil, fmt.Errorf("scenario: unknown route provider %q (want analytic or osrm)", cfg.RouteProvider)
+	}
 }
 
 // End is when the scenario stops.
