@@ -394,3 +394,112 @@ func TestEveryTermCarriesANote(t *testing.T) {
 			term.Name, term.Raw, term.Unit, term.Weight, term.Contribution, term.Note)
 	}
 }
+
+// --- cold chain ------------------------------------------------------------
+
+func frozenOrder(now time.Time) domain.Order {
+	o := testOrder(now)
+	o.Lines[0].Category = domain.CatFrozen
+	return o
+}
+
+func chilledOrder(now time.Time) domain.Order {
+	o := testOrder(now)
+	o.Lines[0].Category = domain.CatChilled
+	return o
+}
+
+// TestColdChainCapabilityIsEnforced pins the constraint in both directions: a
+// branch without freezers must be eliminated for a frozen basket, and must still
+// be eligible for everything it can actually hold. A one-sided test would pass
+// just as happily on a branch filter that rejected every order.
+func TestColdChainCapabilityIsEnforced(t *testing.T) {
+	e := testEngine()
+	now := noon()
+	c := testCourier("CR-1", nearLoc, now)
+
+	chilledOnly, frozenCapable := branchPair(4, 4)
+	chilledOnly.Branch.ColdCapability = domain.ColdChilled
+	frozenCapable.Branch.ColdCapability = domain.ColdFrozen
+
+	t.Run("frozen basket rejected by a chilled-only branch", func(t *testing.T) {
+		cb := e.Score(frozenOrder(now), chilledOnly, c, now)
+		assertRejected(t, cb, "cold_chain_capability")
+	})
+
+	t.Run("frozen basket accepted by a freezer branch", func(t *testing.T) {
+		if cb := e.Score(frozenOrder(now), frozenCapable, c, now); !cb.Feasible() {
+			t.Fatalf("freezer branch should accept a frozen basket, got %v", cb.Violations)
+		}
+	})
+
+	t.Run("chilled basket accepted by a chilled-only branch", func(t *testing.T) {
+		if cb := e.Score(chilledOrder(now), chilledOnly, c, now); !cb.Feasible() {
+			t.Fatalf("chilled branch should accept a chilled basket, got %v", cb.Violations)
+		}
+	})
+
+	t.Run("ambient basket accepted by a chilled-only branch", func(t *testing.T) {
+		if cb := e.Score(testOrder(now), chilledOnly, c, now); !cb.Feasible() {
+			t.Fatalf("chilled branch should accept an ambient basket, got %v", cb.Violations)
+		}
+	})
+}
+
+// TestColdChainRoutesAroundTheIncapableBranch is the operational consequence:
+// with a frozen basket the nearer branch is skipped in favour of a farther one
+// that can hold it, and the explanation says so in words an operator can read.
+func TestColdChainRoutesAroundTheIncapableBranch(t *testing.T) {
+	e := testEngine()
+	now := noon()
+	near, far := branchPair(4, 4)
+	near.Branch.ColdCapability = domain.ColdChilled // nearer, but no freezer
+	far.Branch.ColdCapability = domain.ColdFrozen
+
+	c := testCourier("CR-1", nearLoc, now)
+	bs := []BranchState{near, far}
+
+	// Ambient: proximity wins, as the baseline.
+	ambient := e.Candidates(testOrder(now), bs, []*domain.Courier{c}, now)
+	if ambient[0].BranchID != "NEAR" {
+		t.Fatalf("ambient basket should go to the nearer branch, got %s", ambient[0].BranchID)
+	}
+
+	// Frozen: the nearer branch is not merely more expensive, it is ineligible.
+	frozen := e.Candidates(frozenOrder(now), bs, []*domain.Courier{c}, now)
+	if frozen[0].BranchID != "FAR" {
+		t.Fatalf("frozen basket should route to the freezer branch, got %s", frozen[0].BranchID)
+	}
+	dec := Explain(frozenOrder(now), frozen, "test", now, 5)
+	t.Logf("explanation: %s", dec.Summary)
+	if !strings.Contains(dec.Summary, "cold_chain_capability") {
+		t.Error("the summary should name cold_chain_capability among the eliminations")
+	}
+}
+
+// TestStructurallyServableAccountsForColdChain guards the metrics rather than the
+// dispatch. If servability ignored the new constraint, an order no branch could
+// hold would be filed as a dispatch timeout and blamed on the policy.
+func TestStructurallyServableAccountsForColdChain(t *testing.T) {
+	e := testEngine()
+	now := noon()
+	near, far := branchPair(4, 4)
+	near.Branch.ColdCapability = domain.ColdChilled
+	far.Branch.ColdCapability = domain.ColdChilled // nobody has a freezer
+	bs := []BranchState{near, far}
+
+	ok, why := e.StructurallyServable(frozenOrder(now), bs)
+	if ok {
+		t.Fatal("a frozen basket must be unservable when no branch has a freezer")
+	}
+	t.Logf("reason: %s", why)
+	if !strings.Contains(why, "frozen") {
+		t.Errorf("the reason should mention the temperature class, got %q", why)
+	}
+
+	// The same fixture must still consider an ambient basket servable, or the
+	// check is just rejecting everything.
+	if ok, why := e.StructurallyServable(testOrder(now), bs); !ok {
+		t.Errorf("ambient basket should be servable here, got %q", why)
+	}
+}

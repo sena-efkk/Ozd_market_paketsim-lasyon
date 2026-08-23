@@ -111,6 +111,26 @@ func (c ColdTier) MarshalJSON() ([]byte, error) {
 	return []byte(`"` + c.String() + `"`), nil
 }
 
+// CanHold reports whether a branch with this capability can handle a basket of
+// tier want. The constants are ordered none < chilled < frozen, so a freezer
+// branch also handles chilled and ambient.
+func (c ColdTier) CanHold(want ColdTier) bool { return c >= want }
+
+// coldTierFromString parses a seed-file value. Unknown values are rejected
+// rather than defaulted, because silently defaulting to ColdNone would strip
+// every branch of its freezers and make the constraint reject everything.
+func ColdTierFromString(s string) (ColdTier, bool) {
+	switch s {
+	case "none", "ambient":
+		return ColdNone, true
+	case "chilled":
+		return ColdChilled, true
+	case "frozen":
+		return ColdFrozen, true
+	}
+	return ColdNone, false
+}
+
 // ColdTier returns the strictest temperature class in the basket.
 func (o Order) ColdTier() ColdTier {
 	tier := ColdNone

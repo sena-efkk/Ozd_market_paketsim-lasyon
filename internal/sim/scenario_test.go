@@ -86,12 +86,13 @@ func TestPolicyDoesNotPerturbDemand(t *testing.T) {
 // couriers scarce, which is the only condition under which trading assignments
 // globally can pay for the window's latency.
 func TestBatchedWinsUnderContention(t *testing.T) {
-	// 8 couriers puts this 2h window at ~76% fleet utilisation. The number is not
+	// 7 couriers puts this 2h window at ~75% fleet utilisation. The number is not
 	// guessed: it is re-derived with `go run ./cmd/sim -sweep -hours 2` whenever
-	// the seed data changes, because branch positions, service radii and picker
-	// capacity all move the contention point. Better-spread branches mean shorter
-	// trips, which means the same fleet is less busy.
-	const couriers = 8
+	// the seed data changes, because branch positions, service radii, picker
+	// capacity and the cold-chain constraint all move the contention point.
+	// Better-spread branches mean shorter trips, which means the same fleet is
+	// less busy.
+	const couriers = 7
 	base, alt := runPair(t, couriers)
 	d := (alt.OnTimeOfPlaced - base.OnTimeOfPlaced) * 100
 	t.Logf("%d couriers (%.0f%% busy): greedy %.1f%% on-time, batched %.1f%% (%+.1f pts), p90 %.0fm -> %.0fm",

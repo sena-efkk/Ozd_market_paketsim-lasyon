@@ -22,6 +22,11 @@ type Branch struct {
 	// change it -- so it lives on the branch rather than as one global constant.
 	BasePrepTime time.Duration `json:"basePrepTime"`
 
+	// ColdCapability is the strictest temperature class this branch can handle:
+	// ColdNone for ambient only, ColdChilled with refrigeration, ColdFrozen with
+	// freezers. A basket may not be sent to a branch that cannot hold it.
+	ColdCapability ColdTier `json:"coldCapability"`
+
 	OpenFrom time.Duration `json:"openFrom"` // since local midnight
 	OpenTo   time.Duration `json:"openTo"`
 }

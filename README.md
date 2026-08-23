@@ -8,9 +8,12 @@ atamak (batching), anlık atamaktan (greedy) ne zaman ve ne kadar daha iyi?**
 Tam plan (gün-gün, tasarım gerekçeleri, kesme çizgisi):
 `C:\Users\senas\.claude\plans\dreamy-stirring-truffle.md`
 
-> **Bu depodaki hiçbir sayı ölçüm değildir.** Şube koordinatları placeholder,
-> trafik parametrik bir model, talep ve stok sentetik. Bu sınırlar her raporun
-> başında otomatik olarak basılır — bkz. [Veri ve model sınırları](#veri-ve-model-sınırları).
+> **Bu depodaki hiçbir sayı ölçüm değildir.** Şube koordinatları gerçek, ama
+> trafik parametrik bir model; talep, müşteri konumları ve stok sentetik; servis
+> yarıçapları, toplayıcı sayıları ve soğuk zincir yetenekleri kaynak veride
+> olmadığı için burada atandı (her biri `data/*.json` içinde gerekçesiyle
+> belgeli). Bu sınırlar her raporun başında otomatik olarak basılır — bkz.
+> [Veri ve model sınırları](#veri-ve-model-sınırları).
 
 ## Hızlı başlangıç
 
@@ -41,22 +44,22 @@ dashboard](#canlı-dashboard) bölümü.
 ## Manşet bulgu
 
 ```
-go run ./cmd/sim -sweep 6,8,10,12,16,20,24,28,32 -hours 4
+go run ./cmd/sim -sweep 6,8,12,16,20,24,28,32 -hours 4
 ```
 
 | Kurye | Doluluk | greedy zamanında | batched zamanında | fark | greedy p90 | batched p90 |
 |---:|---:|---:|---:|---:|---:|---:|
-| 6  | 87% | 4.5% | 31.6% | **+27.1** | 145.0 dk | 37.0 dk |
-| 8  | 88% | 7.1% | 40.0% | **+32.9** | 118.0 dk | 40.4 dk |
-| 12 | 86% | 11.6% | 54.8% | **+43.2** | 115.0 dk | 42.1 dk |
-| 16 | 82% | 18.1% | 54.2% | **+36.1** | 91.9 dk | 50.1 dk |
-| 20 | 78% | 37.4% | 66.5% | +29.0 | 69.8 dk | 52.1 dk |
-| 24 | 63% | 74.2% | 78.1% | +3.9 | 40.9 dk | 42.5 dk |
-| 28 | 57% | 83.9% | 83.2% | -0.6 | 40.0 dk | 38.6 dk |
-| 32 | 50% | 86.5% | 85.8% | -0.6 | 36.6 dk | 37.8 dk |
+| 6  | 91% | 5.2% | 29.7% | **+24.5** | 138.0 dk | 40.4 dk |
+| 8  | 88% | 7.7% | 38.1% | **+30.3** | 119.1 dk | 42.8 dk |
+| 12 | 88% | 14.2% | 52.3% | **+38.1** | 115.3 dk | 43.6 dk |
+| 16 | 81% | 17.4% | 58.1% | **+40.6** | 98.6 dk | 50.7 dk |
+| 20 | 78% | 32.9% | 63.2% | **+30.3** | 76.8 dk | 55.7 dk |
+| 24 | 67% | 76.1% | 76.1% | 0.0 | 41.6 dk | 45.1 dk |
+| 28 | 59% | 80.6% | 83.9% | +3.2 | 41.7 dk | 38.6 dk |
+| 32 | 51% | 86.5% | 83.9% | -2.6 | 36.6 dk | 37.8 dk |
 
 **Batching sabit olarak "daha iyi" değil — filo doluluğuna göre yön değiştiren
-bir etki.** Kesişim noktası ~%59 doluluk civarında:
+bir etki.** Kesişim noktası ~%67 doluluk civarında:
 
 - **Doluluk düşükken (filo boşken) greedy kazanır.** 90 saniyelik toplu pencere
   saf gecikme maliyeti; çözülecek bir çekişme yoksa karşılığı da yok.
@@ -64,13 +67,15 @@ bir etki.** Kesişim noktası ~%59 doluluk civarında:
   kaynağa dönüştüğünde, greedy'nin "ilk gelen kuryeyi kapar" davranışı sonraki
   siparişi kilitliyor; Hungarian algoritması ile global atama bunu önlüyor.
 - **En çarpıcı fark ortalamada değil, kuyrukta (p90'da).** Taranan aralıkta
-  greedy'nin p90'ı 108 dakika oynarken (37→145 dk) batched'in p90'ı sadece 15
-  dakika oynuyor (37→52 dk) — yüke duyarlılıkta ~7 kat fark. Batching bir hız
+  greedy'nin p90'ı 101 dakika oynarken (37→138 dk) batched'in p90'ı sadece 18
+  dakika oynuyor (37→56 dk) — yüke duyarlılıkta ~6 kat fark. Batching bir hız
   değil, bir **istikrar** mekanizması: müşterinin fark ettiği en kötü durum
   performansı.
 
-> Bu sayılar, gerçek şube koordinatları geldikten sonra talep bölgelerinin
-> düzeltilmesiyle **yeniden ölçüldü** (kesişim önce ~%68 raporlanmıştı). Sebep:
+> Bu sayılar iki kez **yeniden ölçüldü**: önce gerçek şube koordinatları
+> geldikten sonra talep bölgeleri düzeltildiğinde, sonra soğuk zincir kısıtı
+> eklendiğinde. Kesişim sırasıyla ~%68 → ~%59 → ~%67 olarak raporlandı; bulgunun
+> yönü ve büyüklük mertebesi her seferinde korundu. Coğrafya düzeltmesinin sebebi:
 > talep bölgeleri eski placeholder koordinatlara göre yazılmıştı ve gerçek
 > coğrafyada 7 şubenin 4'ü hiçbir bölgeye ulaşamıyordu — BR-01 tek başına
 > neredeyse tüm siparişleri kazanıyor, motorun seçeceği bir şey kalmıyordu.
@@ -175,10 +180,15 @@ detaylı anlatılıyor, özet:
 
 Her CLI çıktısının başında otomatik basılır (`internal/metrics.Provenance`):
 
-- **Şube koordinatları placeholder.** `data/branches.json` içinde ilçe
-  seviyesinde yaklaşık değerler, `"placeholder": true` ile işaretli. Gerçek
-  koordinatlar geldiğinde değişecek tek dosya budur — motor, testler ve CLI
-  hiçbir değişiklik gerektirmez.
+- **Şube koordinatları gerçek** (7 Bursa şubesi, `"placeholder": false`). Ama
+  aynı dosyadaki `serviceRadiusM`, `pickers`, `basePrepMinutes` ve
+  `coldCapability` kaynak veride yoktu; şube formatına ve konumuna göre burada
+  atandı. Her birinin gerekçesi `data/branches.json` içindeki `_`-önekli
+  anahtarlarda yazılı. Gerçek değerler geldiğinde değişecek tek dosya budur —
+  motor, testler ve CLI hiçbir değişiklik gerektirmez.
+- **Talep bölgeleri sentetik ve şube ayak izine göre yerleştirilmiş.**
+  `data/demand_zones.json`. Gerçek sipariş yoğunluğu verisi geldiğinde bu dosya
+  değişir; `_rewriteReason` neden bir kez baştan yazıldığını anlatıyor.
 - **Trafik, ölçüm değil parametrik model.** `internal/routing/traffic.go`
   içinde elle ayarlanmış saat-dilimi çarpan tablosu. Google/OSRM ile
   kalibrasyon roadmap'te.
@@ -228,9 +238,27 @@ go test ./... -v
 ## Kapsam dışı (bilinçli, roadmap)
 
 Öncelik sırasıyla: multi-drop VRP (insertion + 2-opt + simulated annealing) ·
-soğuk zincir hard constraint'i · sipariş bölme (split) · OSRM/Google ile
-kalibre trafik · stock risk skoru (ML) · dynamic rerouting + hysteresis ·
-offline-first katman (bkz. `arastir.txt`) · Prometheus/Grafana.
+OSRM ile gerçek yol geometrisi (altyapı hazır, bkz. aşağı) · **zaman bazlı**
+soğuk zincir limiti · sipariş bölme (split) · slot bazlı teslimat (VRPTW) ·
+stock risk skoru (ML) · dynamic rerouting + hysteresis · offline-first katman
+(bkz. `arastir.txt`) · Prometheus/Grafana.
+
+**Soğuk zincirin yarısı yapıldı.** `domain.Branch.ColdCapability` ile şube
+yeteneği (none/chilled/frozen) ve `cold_chain_capability` hard constraint'i
+devrede: dondurulmuş ürün içeren sepet, dondurucusu olmayan şubeden eleniyor ve
+açıklama bunu söylüyor (*"basket needs frozen handling, Gusto Plus Market only
+has chilled capability"*). Kasıtlı olarak **yapılmayan** kısım zaman limiti
+("dondurulmuş ürün teslim alındıktan 30 dk içinde teslim edilmeli") — yarım
+yapılmış bir zaman kısıtı hiç olmamasından kötüdür, ve servis oranını
+tahmin edilemez şekilde çökertebilir.
+
+**OSRM için altyapı hazır.** `routing.Leg.Geometry` ve `domain.Polyline` yerinde;
+kurye artık düz çizgi değil rota geometrisi üzerinde ilerliyor. Eksik olan tek
+şey `routing.Provider`'ın OSRM implementasyonu ve Docker kurulumu — analytic
+sağlayıcı 2 noktalı geometri döndüğü için sistem bugün de çalışıyor, OSRM
+devreye girdiğinde çizgiler kendiliğinden gerçek yollara oturur. Uyarı: OSRM
+gerçek yol mesafeleri kuş uçuşu × 1.35'ten farklı olduğu için kesişim noktası
+yeniden ölçülmelidir.
 
 **Dashboard'da bilinçli sadeleştirmeler** (istenirse eklenebilir, düşük risk):
 karar açıklama metninin Türkçeye çevrilmesi · gerçek WebSocket (`coder/websocket`)

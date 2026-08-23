@@ -57,6 +57,7 @@ type branchFile struct {
 		ServiceRadiusM  float64      `json:"serviceRadiusM"`
 		Pickers         int          `json:"pickers"`
 		BasePrepMinutes float64      `json:"basePrepMinutes"`
+		ColdCapability  string       `json:"coldCapability"`
 		OpenFromHour    int          `json:"openFromHour"`
 		OpenToHour      int          `json:"openToHour"`
 	} `json:"branches"`
@@ -99,8 +100,15 @@ func LoadSeed(dir string) (*Seed, error) {
 			return nil, fmt.Errorf("branch %s: basePrepMinutes must be in (0,60], got %g", b.ID, b.BasePrepMinutes)
 		case b.OpenToHour <= b.OpenFromHour:
 			return nil, fmt.Errorf("branch %s: openToHour must exceed openFromHour", b.ID)
+		case b.ColdCapability == "":
+			return nil, fmt.Errorf("branch %s: coldCapability is required (none|chilled|frozen)", b.ID)
 		case b.Loc.Lat == 0 || b.Loc.Lng == 0:
 			return nil, fmt.Errorf("branch %s: missing coordinates", b.ID)
+		}
+		cold, ok := domain.ColdTierFromString(b.ColdCapability)
+		if !ok {
+			return nil, fmt.Errorf("branch %s: unknown coldCapability %q (want none|chilled|frozen)",
+				b.ID, b.ColdCapability)
 		}
 		seenBranch[b.ID] = true
 		if b.Placeholder {
@@ -113,6 +121,7 @@ func LoadSeed(dir string) (*Seed, error) {
 			ServiceRadiusM: b.ServiceRadiusM,
 			Pickers:        b.Pickers,
 			BasePrepTime:   time.Duration(b.BasePrepMinutes * float64(time.Minute)),
+			ColdCapability: cold,
 			OpenFrom:       time.Duration(b.OpenFromHour) * time.Hour,
 			OpenTo:         time.Duration(b.OpenToHour) * time.Hour,
 		})

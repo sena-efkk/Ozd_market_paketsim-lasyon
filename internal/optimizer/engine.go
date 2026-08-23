@@ -60,6 +60,12 @@ func (e *Engine) Score(o domain.Order, bs BranchState, c *domain.Courier, now ti
 			d/1000, bs.Branch.Name, bs.Branch.ServiceRadiusM/1000))
 		return cb
 	}
+	if !bs.Branch.ColdCapability.CanHold(o.ColdTier()) {
+		cb.Reject("cold_chain_capability", fmt.Sprintf(
+			"basket needs %s handling, %s only has %s capability",
+			o.ColdTier(), bs.Branch.Name, bs.Branch.ColdCapability))
+		return cb
+	}
 	if missing := e.Stock.Missing(bs.Branch.ID, o.SKUs()); len(missing) > 0 {
 		names := make([]string, 0, len(missing))
 		for _, s := range missing[:min(3, len(missing))] {
@@ -195,10 +201,14 @@ func sortCandidates(cs []domain.CostBreakdown) {
 // catalogue or coverage problem, and counting it against the dispatcher would
 // credit or blame a policy for something it cannot influence.
 func (e *Engine) StructurallyServable(o domain.Order, branches []BranchState) (bool, string) {
-	zoneFails, stockFails := 0, 0
+	zoneFails, stockFails, coldFails := 0, 0, 0
 	for _, bs := range branches {
 		if !bs.Branch.Serves(o.Dest) {
 			zoneFails++
+			continue
+		}
+		if !bs.Branch.ColdCapability.CanHold(o.ColdTier()) {
+			coldFails++
 			continue
 		}
 		if len(e.Stock.Missing(bs.Branch.ID, o.SKUs())) > 0 {
@@ -210,9 +220,11 @@ func (e *Engine) StructurallyServable(o domain.Order, branches []BranchState) (b
 	switch {
 	case zoneFails == len(branches):
 		return false, "outside every branch service area"
-	case stockFails > 0 && zoneFails == 0:
+	case coldFails > 0 && stockFails == 0 && zoneFails == 0:
+		return false, fmt.Sprintf("no reachable branch can handle %s goods", o.ColdTier())
+	case stockFails > 0 && coldFails == 0 && zoneFails == 0:
 		return false, "no branch carries the whole basket"
 	default:
-		return false, "every branch either misses the address or the basket"
+		return false, "every branch fails on the address, the temperature class, or the basket"
 	}
 }
