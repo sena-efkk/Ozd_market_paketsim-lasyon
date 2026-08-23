@@ -13,15 +13,18 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"math/rand"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"marketpaket/internal/domain"
 	"marketpaket/internal/metrics"
+	"marketpaket/internal/obs"
 	"marketpaket/internal/sim"
 )
 
@@ -40,14 +43,21 @@ const frameInterval = 100 * time.Millisecond
 const maxTerminalOrders = 40
 
 func main() {
-	addr := flag.String("addr", ":8080", "listen address")
+	addr := flag.String("addr", "127.0.0.1:8080", "listen address; the loopback default keeps an "+
+		"unauthenticated dashboard off the network")
 	webDir := flag.String("web", "web", "static frontend directory")
 	dataDir := flag.String("data", "data", "seed data directory")
+	logLevel := flag.String("log", "info", "log level: debug|info|warn|error")
+	logFormat := flag.String("logformat", "text", "log format: text|json")
 	flag.Parse()
 
-	srv, err := newServer(*dataDir)
+	logger := obs.New(obs.Options{Level: parseLevel(*logLevel), Format: *logFormat})
+	slog.SetDefault(logger)
+
+	srv, err := newServer(*dataDir, logger)
 	if err != nil {
-		log.Fatalf("api: %v", err)
+		logger.Error("startup failed", "error", err)
+		os.Exit(1)
 	}
 	go srv.loop()
 
@@ -56,10 +66,33 @@ func main() {
 	mux.HandleFunc("POST /api/orders", srv.handleInjectOrder)
 	mux.HandleFunc("POST /api/control", srv.handleControl)
 	mux.HandleFunc("POST /api/reset", srv.handleReset)
+	mux.Handle("GET /metrics", srv.metrics.Handler())
 	mux.Handle("/", noCache(http.FileServer(http.Dir(*webDir))))
 
-	log.Printf("api: serving on http://localhost%s (web=%s data=%s)", *addr, *webDir, *dataDir)
-	log.Fatal(http.ListenAndServe(*addr, mux))
+	handler := obs.RequestLogger(logger, mux)
+
+	logger.Info("server starting",
+		obs.KeyEvent, obs.EventServerStart,
+		"addr", *addr, "web", *webDir, "data", *dataDir,
+		"logLevel", *logLevel,
+	)
+	if err := http.ListenAndServe(*addr, handler); err != nil {
+		logger.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func parseLevel(s string) slog.Level {
+	switch strings.ToLower(s) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 // noCache stops the browser holding on to a stale dashboard.
@@ -81,6 +114,8 @@ func noCache(h http.Handler) http.Handler {
 // concurrent access independent of the ticking goroutine.
 type server struct {
 	dataDir string
+	log     *slog.Logger
+	metrics *obs.Registry
 
 	mu sync.RWMutex
 	sc *sim.Scenario
@@ -89,12 +124,13 @@ type server struct {
 	paused atomic.Bool
 }
 
-func newServer(dataDir string) (*server, error) {
-	s := &server{dataDir: dataDir}
+func newServer(dataDir string, log *slog.Logger) (*server, error) {
+	s := &server{dataDir: dataDir, log: log, metrics: obs.NewRegistry()}
 	s.speed.Store(30)
 	if err := s.reset(liveConfig(dataDir, "greedy", 12, 42)); err != nil {
 		return nil, err
 	}
+	s.registerMetrics()
 	return s, nil
 }
 
@@ -112,6 +148,7 @@ func liveConfig(dataDir, policy string, couriers int, seed int64) sim.Config {
 }
 
 func (s *server) reset(cfg sim.Config) error {
+	cfg.Logger = s.log
 	sc, err := sim.NewScenario(cfg)
 	if err != nil {
 		return err
@@ -276,6 +313,13 @@ func (s *server) handleInjectOrder(w http.ResponseWriter, r *http.Request) {
 	now := sc.Clock.Now()
 	order := sc.Runner.Demand.OrderAt(now, domain.Point{Lat: req.Lat, Lng: req.Lng})
 	sc.World.AddOrder(order)
+	s.metrics.Counter("api_orders_injected_total", "Orders injected through the dashboard.", nil)
+	s.log.Info("order injected by hand",
+		obs.KeyEvent, "api.order_injected",
+		obs.KeyOrderID, order.ID,
+		obs.KeyRequestID, obs.RequestID(r.Context()),
+		obs.SimTime(now),
+	)
 	writeJSON(w, http.StatusCreated, order)
 }
 
@@ -305,6 +349,13 @@ func (s *server) handleControl(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown action %q", req.Action))
 		return
 	}
+	s.metrics.Counter("api_control_actions_total", "Play/pause/speed changes.",
+		map[string]string{"action": req.Action})
+	s.log.Info("simulation control",
+		obs.KeyEvent, "api.control",
+		obs.KeyRequestID, obs.RequestID(r.Context()),
+		"action", req.Action, "speed", s.speed.Load(), "paused", s.paused.Load(),
+	)
 	writeJSON(w, http.StatusOK, s.buildState())
 }
 
@@ -339,6 +390,18 @@ func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.paused.Store(false)
+	s.metrics.Counter("api_scenario_resets_total", "Scenario restarts.", nil)
+	// A reset destroys a running scenario and every number derived from it. It is
+	// logged at info with the full new configuration so a surprising metric jump
+	// can always be traced back to the restart that caused it.
+	s.log.Info("scenario reset",
+		obs.KeyEvent, obs.EventScenario,
+		obs.KeyRequestID, obs.RequestID(r.Context()),
+		obs.KeyPolicy, cfg.Policy,
+		"couriers", cfg.Couriers,
+		"seed", cfg.Seed,
+		"ordersPerHour", cfg.OrdersPerHour,
+	)
 	writeJSON(w, http.StatusOK, s.buildState())
 }
 

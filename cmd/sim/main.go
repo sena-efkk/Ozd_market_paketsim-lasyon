@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"marketpaket/internal/metrics"
+	"marketpaket/internal/obs"
 	"marketpaket/internal/optimizer"
 	"marketpaket/internal/sim"
 )
@@ -45,6 +47,9 @@ func main() {
 		ab        = flag.Bool("ab", false, "run greedy and batched on the same seed and compare")
 		sweep     = flag.String("sweep", "", "comma-separated fleet sizes to sweep both policies over, e.g. 8,12,16,20,24")
 		verbose   = flag.Bool("v", false, "print sample decision explanations")
+		logLevel  = flag.String("log", "off", "order lifecycle logging: off|info|debug. "+
+			"Off by default -- a measurement run must not be slowed or altered by logging, "+
+			"and a sweep would emit thousands of lines per fleet size.")
 	)
 	flag.Parse()
 
@@ -65,6 +70,11 @@ func main() {
 	cfg.DataDir = *dataDir
 	cfg.Start = time.Date(def.Start.Year(), def.Start.Month(), def.Start.Day(),
 		*startHour, 0, 0, 0, def.Start.Location())
+	logger, err := lifecycleLogger(*logLevel)
+	if err != nil {
+		fail(err)
+	}
+	cfg.Logger = logger
 
 	if *sweep != "" {
 		if err := runSweep(cfg, *sweep, *out); err != nil {
@@ -101,6 +111,21 @@ func main() {
 		}
 		fmt.Printf("\nwrote %s\n", *out)
 	}
+}
+
+// lifecycleLogger builds the order-lifecycle logger. Lifecycle events go to
+// stderr so they stay separate from the report on stdout, which keeps
+// `-out report.json` and shell redirection usable while logging is on.
+func lifecycleLogger(level string) (*slog.Logger, error) {
+	switch strings.ToLower(level) {
+	case "off", "":
+		return nil, nil // sim.NewScenario installs a discarding logger
+	case "info":
+		return obs.New(obs.Options{Level: slog.LevelInfo, Out: os.Stderr}), nil
+	case "debug":
+		return obs.New(obs.Options{Level: slog.LevelDebug, Out: os.Stderr}), nil
+	}
+	return nil, fmt.Errorf("-log: unknown level %q (want off, info or debug)", level)
 }
 
 func runOne(cfg sim.Config) (metrics.Report, *sim.Scenario, error) {

@@ -2,6 +2,7 @@ package sim
 
 import (
 	"fmt"
+	"log/slog"
 	"math/rand"
 	"time"
 
@@ -29,6 +30,11 @@ type Config struct {
 	Tick          time.Duration
 	ShiftHours    float64
 	CourierKmh    float64
+
+	// Logger receives order lifecycle events. Nil means no logging, which is the
+	// default for measurement runs: logging must never be able to change a
+	// measured result or slow a sweep.
+	Logger *slog.Logger
 }
 
 // DefaultConfig is a loaded evening scenario: it starts before the 17:00-19:30
@@ -110,6 +116,7 @@ func NewScenario(cfg Config) (*Scenario, error) {
 
 	clock := NewVirtual(cfg.Start, cfg.Tick)
 	world := NewWorld(sd)
+	world.SetLogger(cfg.Logger)
 	SpawnCouriers(world, cfg.Couriers,
 		cfg.Start.Add(time.Duration(cfg.ShiftHours*float64(time.Hour))), cfg.CourierKmh)
 

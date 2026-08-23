@@ -48,6 +48,11 @@ const TieBand = 1.0
 //
 // This is the deliverable finding rather than any single number: a policy that
 // wins under contention and loses when idle needs a load threshold, not a verdict.
+//
+// The figure is only as precise as the sweep is dense, because it interpolates
+// between adjacent swept points. The same scenario reports ~67% over
+// 6,8,12,16,20,24,28,32 and ~56% over 6,12,20,28,32 -- not a discrepancy, just a
+// coarser bracket. Quote the crossover alongside the sweep that produced it.
 func (s Sweep) Crossover() (util float64, ok bool) {
 	for i := 1; i < len(s.Rows); i++ {
 		lo, hi := s.Rows[i-1], s.Rows[i]

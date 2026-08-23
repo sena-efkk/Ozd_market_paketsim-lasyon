@@ -145,6 +145,84 @@ kurye vardiyası bitişiyle donup kalmaması. Ölçüm bu dosyadan değil `cmd/s
   uygulandığı (restart gerekmiyor) için tam tersi çözüm doğru: her pollde
   sunucudan senkronize edilir hale getirildi.
 
+## Loglama ve monitoring
+
+```bash
+go run ./cmd/api -log info -logformat json     # yapılandırılmış log
+curl localhost:8080/metrics                    # Prometheus formatında canlı metrik
+go run ./cmd/sim -log info -hours 4 2>life.log # bir koşunun tüm yaşam döngüsü
+```
+
+Hepsi `log/slog` ve elle yazılmış Prometheus exposition ile — **projenin sıfır
+bağımlılık özelliği korundu**, `client_golang` dahil hiçbir kütüphane eklenmedi.
+
+**Siparişin uçtan uca izi.** Korelasyon anahtarı `orderId`; tek bir grep bir
+siparişin tüm geçmişini veriyor:
+
+```
+order.placed     sim=17:31:06  lines=4 units=8 coldTier=chilled promiseBy=18:16:06
+order.assigned   sim=17:31:07  branchId=BR-02 courierId=CR-11 projectedEta=18:03:06 queueWaitSec=62
+order.picking    sim=17:45:49  basketReadyAt=17:46:23 courierWaitSec=34
+order.picked_up  sim=17:46:23  atBranchSec=34
+order.delivered  sim=18:03:08  totalSec=1921 onTime=true slackSec=778 etaErrorSec=1
+```
+
+İki tasarım kararı burada önemli:
+
+- **Olay bazlı, değerlendirme bazlı değil.** Bekleyen siparişler *her tick'te*
+  yeniden skorlanıyor, yani karar değerlendirmesi koşu başına yüz binlerce.
+  Yaşam döngüsü olayı ise sipariş başına ~4.5 (155 sipariş → 698 satır).
+  Değerlendirmeleri loglamak logu boğar, sweep'i yavaşlatır, karşılığında
+  hiçbir şey kazandırmaz.
+- **Her satırda `simTime` var.** slog'un kendi zaman damgası gerçek zaman; 300x
+  hızda sekiz simüle saat doksan gerçek saniyede geçtiği için gerçek zaman
+  damgası olayın senaryoda *nerede* olduğunu söylemez.
+
+**Ölçümü etkilemiyor — kanıtlandı.** `cmd/sim`'de loglama varsayılan olarak
+kapalı, ve `-log off` ile `-log info` koşuları **byte-identical** rapor üretiyor.
+Bir ölçüm aracı, ölçümü değiştirebilen bir yan etkiye sahip olamaz.
+
+**HTTP istek logu.** Her çağrı: metot, yol, durum, süre, `requestId`. Seviye
+duruma göre yönlendiriliyor — 5xx error, 4xx warn, normal info. Dashboard'un
+saniyede birkaç kez vurduğu `/api/state` ve `/metrics` **debug** seviyesinde,
+yoksa info seviyesinde her şeyi boğarlardı. `X-Request-Id` cevap başlığıyla
+dönüyor, böylece bir istek log satırıyla eşleştirilebiliyor:
+
+```
+INFO POST /api/orders  status=201  req=25cdef9146cb65df
+WARN POST /api/control status=400  req=dbc55814fbc658f1
+```
+
+**Denetim izi.** Durumu değiştiren her çağrı ayrıca kendi olayını yazıyor
+(`api.order_injected`, `api.control`, `scenario.reset`) ve aynı `requestId`'yi
+taşıyor. `scenario.reset` özellikle önemli: çalışan bir senaryoyu ve ondan
+türetilen tüm sayıları yok ediyor, o yüzden tam konfigürasyonuyla loglanıyor —
+şaşırtıcı bir metrik zıplaması her zaman onu yapan restart'a kadar izlenebiliyor.
+
+**Canlı metrikler** (`/metrics`, 21 metrik çeşidi): sipariş hunisi, iptal
+kırılımı (`reason="dispatch_timeout"` vs `"unservable"`), zamanında oran (hem
+`basis="placed"` hem `basis="delivered"`), servis tavanı, teslim süresi
+(mean/p50/p90), kurye doluluğu, **şube bazlı toplayıcı meşguliyeti ve kuyruk
+derinliği** — tıkanıklığın, zamanında-oran daha kıpırdamadan göründüğü seri.
+Gauge'lar scrape anında canlı senaryodan okunuyor, saklanan değerden değil:
+dashboard senaryoyu sıfırlayabiliyor ve reset'ten sağ kalmış bir sayaç iki farklı
+simülasyonu kapsayan bir toplam raporlardı.
+
+**`/metrics` için bulunan gerçek hata:** etiket değerleri çifte kaçışa uğruyordu
+(`escapeLabel` bir kez, `%q` bir kez daha) ve `%q` ASCII dışını Unicode kaçış
+dizilerine çeviriyordu. İkincisi kritik: **her şube adı Türkçe** (Soğanlı,
+Kaplıkaya, Nilüfer, Özlüce, Geçit), yani her şube metriği bozulacaktı. Testle
+yakalandı (`TestTurkishBranchNamesSurviveIntact`), çünkü Prometheus bozuk bir
+satırda **tüm scrape'i** reddeder — bir biçimlendirme hatası tek bir metriği
+değil monitoring'in tamamını götürür.
+
+**Güvenlik notu:** `cmd/api` artık varsayılan olarak `127.0.0.1:8080`'e
+bağlanıyor, `:8080`'e değil. Sebep: `POST /api/reset` tüm simülasyonu yok edip
+yeniden kuruyor, `/api/control` durdurup başlatıyor, `/api/orders` sipariş
+enjekte ediyor — üçü de **hâlâ kimlik doğrulamasız**. Loopback varsayılanı,
+kimlik doğrulama gelene kadar bunları şirket ağından uzak tutuyor. Rol bazlı
+login sıradaki iş.
+
 ## Mimari
 
 ```

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"marketpaket/internal/domain"
+	"marketpaket/internal/obs"
 	"marketpaket/internal/optimizer"
 	"marketpaket/internal/routing"
 )
@@ -198,6 +199,15 @@ func (r *Runner) driveToBranch(c *domain.Courier, now time.Time) {
 		c.State = domain.CourierAtBranch
 		if o, ok := r.World.Order(a.OrderID); ok {
 			o.Status = domain.OrderPicking
+			r.World.log.Info("courier at branch, picking",
+				obs.KeyEvent, obs.EventOrderPicking,
+				obs.KeyOrderID, o.ID,
+				obs.KeyBranchID, a.BranchID,
+				obs.KeyCourierID, c.ID,
+				obs.SimTime(now),
+				"basketReadyAt", a.PickingDoneAt.Format("15:04:05"),
+				"courierWaitSec", int(a.CourierWait().Seconds()),
+			)
 		}
 	}
 }
@@ -220,6 +230,14 @@ func (r *Runner) waitForPicking(c *domain.Courier, now time.Time) {
 	o.Status = domain.OrderInTransit
 	c.State = domain.CourierToCustomer
 	delete(r.legs, c.ID)
+	r.World.log.Info("order picked up",
+		obs.KeyEvent, obs.EventOrderPickedUp,
+		obs.KeyOrderID, o.ID,
+		obs.KeyBranchID, a.BranchID,
+		obs.KeyCourierID, c.ID,
+		obs.SimTime(now),
+		"atBranchSec", int(now.Sub(a.CourierAtBranchAt).Seconds()),
+	)
 }
 
 func (r *Runner) driveToCustomer(c *domain.Courier, now time.Time) {
@@ -241,6 +259,33 @@ func (r *Runner) driveToCustomer(c *domain.Courier, now time.Time) {
 		o.DeliveredAt = now
 		o.Status = domain.OrderDelivered
 		r.delivered++
+
+		// Late is derived here rather than left to the reader: a log line that
+		// needs a second query to answer "did this miss the promise" is a log
+		// line nobody checks.
+		//
+		// etaErrorSec below is near-zero BY CONSTRUCTION with the analytic
+		// provider, and must not be read as evidence the model is accurate:
+		// courier movement interpolates to arrive exactly when the provider
+		// predicted, and picking reserves exactly the duration that was scored,
+		// so the only residue is tick rounding (measured: -9s..+3s over 125
+		// deliveries). It becomes a real accuracy signal once travel time comes
+		// from a road network independent of the estimate, or once anything
+		// re-plans mid-flight. The field is emitted now so that comparison
+		// exists the moment either lands.
+		slack := o.PromiseBy.Sub(now)
+		r.World.log.Info("order delivered",
+			obs.KeyEvent, obs.EventOrderDelivered,
+			obs.KeyOrderID, o.ID,
+			obs.KeyBranchID, o.BranchID,
+			obs.KeyCourierID, c.ID,
+			obs.SimTime(now),
+			"totalSec", int(now.Sub(o.PlacedAt).Seconds()),
+			"onTime", slack >= 0,
+			"slackSec", int(slack.Seconds()),
+			"projectedEta", a.ProjectedETA.Format("15:04:05"),
+			"etaErrorSec", int(now.Sub(a.ProjectedETA).Seconds()),
+		)
 
 		c.BusyTotal += now.Sub(o.AssignedAt)
 		c.AssignmentID = ""
@@ -311,6 +356,14 @@ func (r *Runner) expireStale(now time.Time) {
 			r.timedOut++
 		}
 		r.dropped++
+		r.World.log.Warn("order dropped",
+			obs.KeyEvent, obs.EventOrderDropped,
+			obs.KeyOrderID, o.ID,
+			obs.SimTime(now),
+			obs.KeyReason, o.DropReason,
+			"waitedSec", int(now.Sub(o.PlacedAt).Seconds()),
+			"pastPromiseSec", int(now.Sub(o.PromiseBy).Seconds()),
+		)
 	}
 }
 

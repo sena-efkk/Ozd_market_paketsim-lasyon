@@ -2,11 +2,13 @@ package sim
 
 import (
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"marketpaket/internal/branchops"
 	"marketpaket/internal/domain"
+	"marketpaket/internal/obs"
 	"marketpaket/internal/store"
 )
 
@@ -25,6 +27,10 @@ import (
 type World struct {
 	mu sync.RWMutex
 
+	// log receives lifecycle events. Never nil -- NewWorld installs a discarding
+	// logger so no call site has to nil-check.
+	log *slog.Logger
+
 	branches    map[string]domain.Branch
 	branchIDs   []string // fixed order
 	queues      map[string]*branchops.Queue
@@ -40,6 +46,7 @@ type World struct {
 // NewWorld builds a world from the seed with no couriers or orders yet.
 func NewWorld(s *store.Seed) *World {
 	w := &World{
+		log:         obs.Discard(),
 		branches:    make(map[string]domain.Branch, len(s.Branches)),
 		queues:      make(map[string]*branchops.Queue, len(s.Branches)),
 		couriers:    make(map[string]*domain.Courier),
@@ -53,6 +60,14 @@ func NewWorld(s *store.Seed) *World {
 		w.queues[b.ID] = branchops.NewQueue(b.Pickers)
 	}
 	return w
+}
+
+// SetLogger installs the lifecycle logger. Measurement runs leave the default
+// discarding logger in place so logging cannot alter or slow a result.
+func (w *World) SetLogger(l *slog.Logger) {
+	if l != nil {
+		w.log = l
+	}
 }
 
 // --- branches -------------------------------------------------------------
@@ -143,6 +158,17 @@ func (w *World) AddOrder(o domain.Order) *domain.Order {
 	cp := o
 	w.orders[o.ID] = &cp
 	w.orderIDs = append(w.orderIDs, o.ID)
+
+	w.log.Info("order placed",
+		obs.KeyEvent, obs.EventOrderPlaced,
+		obs.KeyOrderID, o.ID,
+		obs.SimTime(o.PlacedAt),
+		"lines", len(o.Lines),
+		"units", o.ItemCount(),
+		"coldTier", o.ColdTier().String(),
+		"promiseBy", o.PromiseBy.Format("15:04:05"),
+		"destLat", o.Dest.Lat, "destLng", o.Dest.Lng,
+	)
 	return &cp
 }
 
@@ -219,6 +245,21 @@ func (w *World) Commit(a domain.Assignment, pickDur time.Duration, now time.Time
 
 	cp := a
 	w.assignments[a.OrderID] = &cp
+
+	w.log.Info("order assigned",
+		obs.KeyEvent, obs.EventOrderAssigned,
+		obs.KeyOrderID, a.OrderID,
+		obs.KeyBranchID, a.BranchID,
+		obs.KeyCourierID, a.CourierID,
+		obs.KeyPolicy, a.Policy,
+		obs.SimTime(now),
+		// Projected values, so a later delivered event can be compared against
+		// what the model promised at assignment time.
+		"projectedEta", a.ProjectedETA.Format("15:04:05"),
+		"pickDurationSec", int(pickDur.Seconds()),
+		"queueWaitSec", int(a.PickingDoneAt.Sub(now).Seconds()-pickDur.Seconds()),
+		"waitedSinceOrderSec", int(now.Sub(o.PlacedAt).Seconds()),
+	)
 	return nil
 }
 
