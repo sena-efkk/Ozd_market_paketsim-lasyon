@@ -90,6 +90,52 @@ Bu bulgu `internal/sim/scenario_test.go` içinde iki testle sabitlenmiş
 kazanma, biri kaybetme koşulunu doğruluyor. Sadece "kazandığını" test etmek bir
 ölçüm aracını değil, bir iddiayı doğrular; ikisi birden gerçek bir bulgu olur.
 
+## Gerçek yol geometrisi (OSRM) — bulguyu doğruladı, değiştirmedi
+
+```bash
+# Bkz. docker-compose.osrm.yml basindaki yorum: extract/partition/customize/routed
+go run ./cmd/sim -route osrm -sweep 6,8,12,16,20,24,28,32 -hours 4
+```
+
+Varsayılan yönlendirici hâlâ `analytic` (kuş uçuşu × 1.35) — OSRM'e bağımlı
+kurulmaz, `go run ./cmd/sim` sıfır altyapıyla çalışmaya devam eder. Ama gerçek
+Bursa yol ağına (Geofabrik'in 612 MB Türkiye özütü, Docker'da MLD pipeline)
+karşı ölçüm asıl soruyu cevaplıyor: **bulgu kuş uçuşu×1.35 varsayımının bir
+artefaktı mıydı?**
+
+| Kaynak | Kesişim | Tepe fark | greedy p90 aralığı | batched p90 aralığı | İstikrar oranı |
+|---|---:|---:|---:|---:|---:|
+| Analytic (kuş uçuşu×1.35) | ~%67 | +40.6 | 37–138 dk (101) | 38–56 dk (18) | ~5.6x |
+| **OSRM (gerçek yol)** | **~%65** | **+39.4** | 43–149 dk (106) | 41–59 dk (18) | **~5.9x** |
+
+**Hayır — bulgu her iki kaynakta da neredeyse aynı.** Kesişim noktası 2 puan
+kayıyor, tepe fark 1.2 puan farkla aynı mertebede, istikrar oranı aynı
+büyüklükte. Bu, projenin başındaki en büyük belirsizlik kaynağını kapatıyor:
+manşet bulgu bir mesafe modeli varsayımının ürünü değil, gerçek Bursa
+coğrafyasında da geçerli.
+
+**Gerçek yol ağını doğrularken bir model hatası bulundu, koda girmeden önce
+düzeltildi:** Nilüfer Merkez → Osmangazi Merkez rotası için OSRM'in `car.lua`
+profili 6.44 km'yi 9.2 dakikada (**~42 km/h**) veriyor — ama kuryelerimiz 30
+km/h'lik bir moped/scooter olarak modellenmiş. OSRM'in kendi süresini olduğu
+gibi almak, `-route osrm` seçildiği an aracın türünü sessizce değiştirirdi ve
+kurye bekleme süresi / ETA / toplama-sürüş çakışması gibi o hız varsayımına
+dayanan her hesap bozulurdu. Çözüm: OSRM'den sadece gerçek mesafe ve geometri
+alınıyor, süre kendi hız varsayımımızla hesaplanıyor
+(`mesafe / SpeedKmh × saat-dilimi çarpanı`) — `Analytic`'in yaptığının aynısı,
+sadece kuş uçuşu×1.35 yerine gerçek mesafe kullanarak. "Yol ne kadar uzun" ile
+"kuryemiz ne kadar hızlı gidiyor" ayrı, bağımsız değiştirilebilir kalıyor —
+zaten mesafe/trafik ayrımında uygulanan tasarım kararının aynısı.
+
+Ayrıca gerçek OSRM'e karşı doğrularken (mock değil) iki küçük ama gerçek hata
+daha bulundu: trafik çarpanı saniyeye yuvarlandıktan **sonra** uygulanıyordu
+(her bacakta alt-saniye hassasiyeti sessizce kayboluyordu), ve koordinat
+yolunu `url.QueryEscape` ile kaçırmak virgülü `%2C`'ye çeviriyordu — OSRM
+virgülü/noktalı virgülü yapısal ayraç olarak bekliyor, kaçışlanmış haliyle her
+istek başarısız olurdu. İkisi de gerçek sunucuya karşı test edilirken
+yakalandı; sahte (`httptest`) sunucuyla yazılan birim testleri her ikisini de
+şimdi regresyon olarak sabitliyor.
+
 ## Canlı dashboard
 
 ```bash
@@ -364,27 +410,21 @@ go test ./... -v
 ## Kapsam dışı (bilinçli, roadmap)
 
 Öncelik sırasıyla: multi-drop VRP (insertion + 2-opt + simulated annealing) ·
-OSRM ile gerçek yol geometrisi (altyapı hazır, bkz. aşağı) · **zaman bazlı**
-soğuk zincir limiti · sipariş bölme (split) · slot bazlı teslimat (VRPTW) ·
-stock risk skoru (ML) · dynamic rerouting + hysteresis · offline-first katman
-(bkz. `arastir.txt`) · Prometheus/Grafana.
+sipariş bölme (split) · slot bazlı teslimat (VRPTW) · stock risk skoru (ML) ·
+dynamic rerouting + hysteresis · offline-first katman (bkz. `arastir.txt`) ·
+Prometheus/Grafana.
 
-**Soğuk zincirin yarısı yapıldı.** `domain.Branch.ColdCapability` ile şube
-yeteneği (none/chilled/frozen) ve `cold_chain_capability` hard constraint'i
-devrede: dondurulmuş ürün içeren sepet, dondurucusu olmayan şubeden eleniyor ve
-açıklama bunu söylüyor (*"basket needs frozen handling, Gusto Plus Market only
-has chilled capability"*). Kasıtlı olarak **yapılmayan** kısım zaman limiti
-("dondurulmuş ürün teslim alındıktan 30 dk içinde teslim edilmeli") — yarım
-yapılmış bir zaman kısıtı hiç olmamasından kötüdür, ve servis oranını
-tahmin edilemez şekilde çökertebilir.
+**OSRM (gerçek yol geometrisi) yapıldı** — bkz. [Gerçek yol geometrisi
+(OSRM)](#gerçek-yol-geometrisi-osrm---bulguyu-doğruladı-değiştirmedi) bölümü.
+Bulgu her iki kaynakta da (analytic ve OSRM) neredeyse aynı çıktı; kesişim
+noktası bir mesafe modeli varsayımının ürünü değilmiş.
 
-**OSRM için altyapı hazır.** `routing.Leg.Geometry` ve `domain.Polyline` yerinde;
-kurye artık düz çizgi değil rota geometrisi üzerinde ilerliyor. Eksik olan tek
-şey `routing.Provider`'ın OSRM implementasyonu ve Docker kurulumu — analytic
-sağlayıcı 2 noktalı geometri döndüğü için sistem bugün de çalışıyor, OSRM
-devreye girdiğinde çizgiler kendiliğinden gerçek yollara oturur. Uyarı: OSRM
-gerçek yol mesafeleri kuş uçuşu × 1.35'ten farklı olduğu için kesişim noktası
-yeniden ölçülmelidir.
+**Soğuk zincirin zaman sınırı da yapıldı** (`-coldfrozen`, `-coldchilled`) —
+bkz. [Soğuk zincir zaman sınırı](#soğuk-zincir-zaman-sınırı--ölçüldü-ertelenmedi)
+bölümü. Kasıtlı olarak **yapılmayan** tek kısım, teslim alma anından değil
+sipariş verilme anından sayılan bir varyant — o da mevcut mimaride kolayca
+eklenebilir ama şu anki tasarım (teslim alma anından sayma) doğru olanı zaten
+yapıyor, ek bir mod eklemek gereksiz karmaşıklık olurdu.
 
 **Dashboard'da bilinçli sadeleştirmeler** (istenirse eklenebilir, düşük risk):
 karar açıklama metninin Türkçeye çevrilmesi · gerçek WebSocket (`coder/websocket`)
