@@ -146,6 +146,13 @@ type branchView struct {
 	Utilisation float64 `json:"utilisation"`
 }
 
+// courierView is a courier plus its live route, so the dashboard can draw the
+// path and a progress readout from a single poll instead of a request per courier.
+type courierView struct {
+	*domain.Courier
+	Leg *sim.LegProgress `json:"leg,omitempty"` // nil when idle, picking, or off shift
+}
+
 type statePayload struct {
 	Now     time.Time `json:"now"`
 	Policy  string    `json:"policy"`
@@ -154,7 +161,7 @@ type statePayload struct {
 	Seed    int64     `json:"seed"`
 
 	Branches  []branchView       `json:"branches"`
-	Couriers  []*domain.Courier  `json:"couriers"`
+	Couriers  []courierView      `json:"couriers"`
 	Orders    []*domain.Order    `json:"orders"`
 	Decisions []*domain.Decision `json:"decisions"`
 
@@ -184,12 +191,28 @@ func (s *server) buildState() statePayload {
 		Now: now, Policy: sc.Policy.Name(), Playing: !s.paused.Load(),
 		Speed: s.speed.Load(), Seed: sc.Cfg.Seed,
 		Branches:   bvs,
-		Couriers:   sc.World.Couriers(),
+		Couriers:   courierViews(sc, now),
 		Orders:     orders,
 		Decisions:  sc.World.RecentDecisions(10),
 		KPI:        sc.Report(),
 		Provenance: sc.Prov,
 	}
+}
+
+// courierViews attaches each courier's live route. Couriers with no leg in
+// flight get a nil Leg rather than a zero value, so the client can distinguish
+// "standing still" from "at the start of a route".
+func courierViews(sc *sim.Scenario, now time.Time) []courierView {
+	cs := sc.World.Couriers()
+	out := make([]courierView, 0, len(cs))
+	for _, c := range cs {
+		cv := courierView{Courier: c}
+		if lp, ok := sc.Runner.CourierLeg(c.ID, now); ok {
+			cv.Leg = &lp
+		}
+		out = append(out, cv)
+	}
+	return out
 }
 
 // boundedOrders keeps every order still in flight and the most recent finished

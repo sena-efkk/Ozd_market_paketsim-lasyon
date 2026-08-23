@@ -63,6 +63,36 @@
   .legend .item{display:flex;align-items:center;gap:8px}
   .dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:0 0 auto}
 
+  .hint-inline{text-transform:none;letter-spacing:0;color:var(--muted);font-weight:400}
+
+  /* courier list */
+  .courier-list{display:flex;flex-direction:column;gap:5px;max-height:280px;overflow-y:auto}
+  .courier-row{
+    background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:7px 9px;
+    cursor:pointer;font-size:12px;transition:border-color .15s,background .15s;
+  }
+  .courier-row:hover{border-color:var(--accent)}
+  .courier-row.selected{border-color:var(--accent);background:rgba(79,140,255,.12)}
+  .courier-row .top{display:flex;align-items:center;gap:7px}
+  .courier-row .cid{font-weight:600;font-variant-numeric:tabular-nums}
+  .courier-row .st{color:var(--muted);font-size:11px;margin-left:auto}
+  .courier-row .meta{color:var(--muted);font-size:11px;margin-top:4px;font-variant-numeric:tabular-nums}
+
+  /* progress bar */
+  .bar{height:4px;background:var(--border);border-radius:3px;overflow:hidden;margin-top:5px}
+  .bar > i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .35s linear}
+
+  /* branch cards */
+  .branch-list{display:flex;flex-direction:column;gap:5px}
+  .branch-row{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12px}
+  .branch-row .top{display:flex;align-items:center;gap:7px}
+  .branch-row .bname{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .branch-row .pct{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
+  .branch-row .meta{color:var(--muted);font-size:11px;margin-top:4px;font-variant-numeric:tabular-nums}
+  .branch-row.hot{border-color:var(--bad)}
+  .loadbar{height:4px;background:var(--border);border-radius:3px;overflow:hidden;margin-top:5px}
+  .loadbar > i{display:block;height:100%;border-radius:3px;transition:width .35s linear}
+
   .feed{display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto}
   .feed-item{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11.5px;line-height:1.5}
   .feed-item .id{color:var(--accent);font-weight:600}
@@ -140,16 +170,17 @@
     </div>
 
     <div>
-      <div class="section-title">Şube Yoğunluğu</div>
-      <div class="legend">
-        <div class="item"><span class="dot" style="background:var(--good)"></span>Rahat (&lt;%40 dolu)</div>
-        <div class="item"><span class="dot" style="background:var(--warn)"></span>Yoğun (%40–75)</div>
-        <div class="item"><span class="dot" style="background:var(--bad)"></span>Tıkanık (&gt;%75)</div>
-      </div>
+      <div class="section-title">Kuryeler <span class="hint-inline">(tıkla → haritada takip et)</span></div>
+      <div class="courier-list" id="courierList"></div>
     </div>
 
     <div>
-      <div class="section-title">Kurye Durumu</div>
+      <div class="section-title">Şubeler <span class="hint-inline">(yoğunluğa göre sıralı)</span></div>
+      <div class="branch-list" id="branchList"></div>
+    </div>
+
+    <div>
+      <div class="section-title">Kurye Durumu (renk anahtarı)</div>
       <div class="legend" id="courierLegend"></div>
     </div>
 
@@ -225,6 +256,11 @@ const courierMarkers = new Map();
 const orderMarkers = new Map();
 const seenOrderIds = new Set();
 
+// selectedCourier drives the map focus and the drawn route. lastState is kept so
+// a click can repaint immediately rather than waiting for the next poll.
+let selectedCourier = null;
+let lastState = null;
+
 function loadColor(util) {
   if (util > 0.75) return 'var(--bad)';
   if (util > 0.40) return 'var(--warn)';
@@ -268,8 +304,133 @@ function renderCouriers(couriers) {
     el.style.background = COURIER_COLORS[c.state] || '#fff';
     el.title = `${c.id} — ${COURIER_LABELS[c.state] || c.state}\n${(c.distanceM/1000).toFixed(1)} km katetti`;
     el.style.opacity = c.state === 'off_shift' ? '0.35' : '1';
+    // The selected courier is enlarged so it stays findable once the map has
+    // flown to it and the surrounding markers look identical.
+    el.style.transform = (c.id === selectedCourier) ? 'scale(1.7)' : '';
+    el.style.zIndex = (c.id === selectedCourier) ? '10' : '';
   }
   for (const [id, m] of courierMarkers) if (!seen.has(id)) { m.remove(); courierMarkers.delete(id); }
+}
+
+const LEG_LABELS = { to_branch: 'şubeye', to_customer: 'müşteriye', returning: 'dönüşte' };
+
+function renderCourierList(couriers) {
+  const el = document.getElementById('courierList');
+  // Travelling couriers first, then idle: the ones doing something are the ones
+  // worth watching, and a list that reorders on every poll is unusable.
+  const order = { to_customer: 0, to_branch: 1, at_branch: 2, returning: 3, idle: 4, off_shift: 5 };
+  const sorted = [...couriers].sort((a, b) =>
+    (order[a.state] ?? 9) - (order[b.state] ?? 9) || a.id.localeCompare(b.id));
+
+  el.innerHTML = sorted.map(c => {
+    const sel = c.id === selectedCourier ? ' selected' : '';
+    const dot = `<span class="dot" style="background:${COURIER_COLORS[c.state] || '#fff'}"></span>`;
+    let body = `<div class="meta">${(c.distanceM/1000).toFixed(1)} km katetti</div>`;
+    if (c.leg) {
+      const pct = Math.round(c.leg.progress * 100);
+      const km = (c.leg.remainingM / 1000).toFixed(1);
+      const min = Math.max(0, Math.round(c.leg.remainingTo / 6e10));
+      body = `<div class="meta">${LEG_LABELS[c.leg.kind] || c.leg.kind} · %${pct} gitti · ${km} km / ${min} dk kaldı</div>
+              <div class="bar"><i style="width:${pct}%"></i></div>`;
+    }
+    return `<div class="courier-row${sel}" data-id="${c.id}">
+      <div class="top">${dot}<span class="cid">${c.id}</span>
+      <span class="st">${COURIER_LABELS[c.state] || c.state}</span></div>
+      ${body}
+    </div>`;
+  }).join('');
+
+  for (const row of el.querySelectorAll('.courier-row')) {
+    row.onclick = () => selectCourier(row.dataset.id);
+  }
+}
+
+function selectCourier(id) {
+  selectedCourier = (selectedCourier === id) ? null : id; // click again to release
+  if (selectedCourier) {
+    const c = (lastState?.couriers || []).find(x => x.id === selectedCourier);
+    if (c) map.flyTo({ center: [c.loc.lng, c.loc.lat], zoom: 14.5, duration: 800 });
+  }
+  if (lastState) render(lastState); // repaint immediately instead of waiting for the next poll
+}
+
+// --- selected courier's route ---------------------------------------------
+//
+// Drawn as two GeoJSON sources so the travelled and remaining halves can carry
+// different styling. The server pre-splits them at the courier's position and
+// both halves share that point, so the line reads as continuous.
+function ensureRouteLayers() {
+  if (map.getSource('route-done')) return true;
+  if (!map.getStyle()) return false; // style not parsed yet, nothing to attach to
+  try {
+    for (const [id, color, width] of [
+      ['route-done', '#6b7688', 3],
+      ['route-left', '#4f8cff', 4],
+    ]) {
+      map.addSource(id, { type: 'geojson', data: emptyLine() });
+      map.addLayer({
+        id: id + '-layer', type: 'line', source: id,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': color, 'line-width': width, 'line-opacity': 0.9 },
+      });
+    }
+    return true;
+  } catch (e) {
+    return false; // style still settling; the next poll retries
+  }
+}
+
+// Attach as soon as the style is parsed, rather than waiting for a poll to find
+// the map ready. Deliberately NOT gated on map.isStyleLoaded(): that flag stays
+// false whenever the map is not actively compositing frames -- a hidden tab, a
+// background window, an offscreen pane -- and gating on it means the route
+// silently never draws in exactly those cases.
+map.on('load', ensureRouteLayers);
+map.on('styledata', ensureRouteLayers);
+
+function emptyLine() {
+  return { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: {} };
+}
+
+function lineOf(points) {
+  return {
+    type: 'Feature', properties: {},
+    geometry: { type: 'LineString', coordinates: (points || []).map(p => [p.lng, p.lat]) },
+  };
+}
+
+function renderRoute(couriers) {
+  if (!ensureRouteLayers()) return;
+  const c = couriers.find(x => x.id === selectedCourier);
+  const leg = c && c.leg;
+  map.getSource('route-done').setData(leg ? lineOf(leg.travelled) : emptyLine());
+  map.getSource('route-left').setData(leg ? lineOf(leg.remaining) : emptyLine());
+}
+
+function renderBranchList(branches, orders) {
+  // Active orders per branch, so a card shows current load rather than history.
+  const active = {};
+  for (const o of orders) {
+    if (!o.branchId) continue;
+    if (o.status === 'delivered' || o.status === 'dropped') continue;
+    active[o.branchId] = (active[o.branchId] || 0) + 1;
+  }
+  const sorted = [...branches].sort((a, b) => (b.utilisation || 0) - (a.utilisation || 0));
+
+  document.getElementById('branchList').innerHTML = sorted.map(b => {
+    const util = b.utilisation || 0;
+    const pct = Math.round(util * 100);
+    const color = util > 0.75 ? 'var(--bad)' : (util > 0.40 ? 'var(--warn)' : 'var(--good)');
+    const hot = util > 0.75 ? ' hot' : '';
+    const queued = b.queueDepth > 0 ? ` · kuyrukta ${b.queueDepth}` : '';
+    return `<div class="branch-row${hot}">
+      <div class="top"><span class="dot" style="background:${color}"></span>
+        <span class="bname">${escapeHtml(b.name)}</span>
+        <span class="pct" style="color:${color}">%${pct}</span></div>
+      <div class="meta">${b.busy}/${b.pickers} toplayıcı${queued} · ${active[b.id] || 0} aktif sipariş</div>
+      <div class="loadbar"><i style="width:${pct}%;background:${color}"></i></div>
+    </div>`;
+  }).join('');
 }
 
 function renderOrders(orders) {
@@ -340,6 +501,7 @@ let policySynced = false; // sync the dropdown to the running policy once at loa
                            // Başlat" silently reverts their choice back to
                            // whatever is currently running.
 function render(state) {
+  lastState = state;
   playing = state.playing;
   document.getElementById('playPauseBtn').textContent = playing ? 'Duraklat' : 'Devam Et';
   document.getElementById('clock').innerHTML = `<b>${new Date(state.now).toLocaleString('tr-TR')}</b> · ${state.speed}x · ${state.policy}`;
@@ -351,6 +513,9 @@ function render(state) {
   renderBranches(state.branches);
   renderCouriers(state.couriers);
   renderOrders(state.orders);
+  renderRoute(state.couriers);
+  renderCourierList(state.couriers);
+  renderBranchList(state.branches, state.orders);
   renderKPIs(state.kpi);
   renderFeed(state.decisions);
   renderCaveat(state.provenance);
@@ -401,6 +566,7 @@ document.getElementById('restartBtn').onclick = async () => {
   const policy = document.getElementById('policySelect').value;
   const couriers = parseInt(document.getElementById('courierInput').value, 10) || 12;
   seenOrderIds.clear();
+  selectedCourier = null;
   for (const [,m] of orderMarkers) m.remove(); orderMarkers.clear();
   for (const [,m] of courierMarkers) m.remove(); courierMarkers.clear();
   showToast('Simülasyon yeniden başlatılıyor…');
