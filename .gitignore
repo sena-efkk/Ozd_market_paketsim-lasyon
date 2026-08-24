@@ -9,6 +9,12 @@ osrm-data/
 # Secrets: API keys must only ever be passed as environment variables, never
 # committed. This repo is public -- a key in a tracked file is a key in the
 # world within seconds of push.
+#
+# .env.example is deliberately NOT covered by this -- it is the template
+# (empty values, safe to commit) that .env is copied from. `.env.*` alone
+# would ignore .env.example too, so it is excluded explicitly (order matters:
+# a negated pattern must come after the pattern it un-ignores).
 .env
 .env.*
+!.env.example
 *.key
