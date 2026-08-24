@@ -31,20 +31,52 @@
   }
   .conn-error code{background:var(--bg);border-radius:4px;padding:1px 4px;color:var(--text)}
 
-  .plate-line{font-size:12.5px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
-  .plate-line b{color:var(--text);background:var(--panel-2);border:1px solid var(--border);
-    border-radius:5px;padding:1px 7px;letter-spacing:.03em}
-
-  .state-badge{
-    display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;
-    background:var(--panel-2);border:1px solid var(--border);border-radius:20px;padding:5px 12px;margin-top:10px;
+  /* Status header: a solid colour bar in the courier's current state colour --
+     the single thing a real courier app always leads with -- carrying the
+     plate and a big state label. Replaces what used to be a small muted badge
+     buried under the title; this is the first thing a glance should land on. */
+  .status-header{
+    border-radius:14px;padding:14px 16px;margin-top:12px;color:#0b1220;
+    box-shadow:0 8px 24px rgba(0,0,0,.35);
   }
-  .state-badge .dot{width:9px;height:9px;border-radius:50%}
+  .status-header .state-label{font-size:18px;font-weight:800;display:flex;align-items:center;gap:8px}
+  .status-header .plate-line{font-size:12.5px;font-weight:600;margin-top:3px;opacity:.85}
+  .plate-line b{background:rgba(11,18,32,.18);border-radius:5px;padding:1px 7px;letter-spacing:.03em}
+
+  /* Stepper: Şubeye git -> Topla -> Müşteriye git -> Teslim et. Directly
+     answers "akış/mantık karışık" -- a courier should never have to guess
+     which of the four stages they're in. Hidden entirely when there is no
+     active job (idle/on_break/returning/off_shift) -- a stepper with nothing
+     progressing through it is noise, not clarity. */
+  .stepper{display:flex;gap:4px;margin-top:12px}
+  .stepper .step{
+    flex:1;text-align:center;font-size:10px;font-weight:700;padding:6px 2px;border-radius:6px;
+    background:rgba(11,18,32,.12);color:rgba(11,18,32,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .stepper .step.active{background:rgba(11,18,32,.85);color:#fff}
+  .stepper .step.past{background:rgba(11,18,32,.28);color:rgba(11,18,32,.75)}
 
   .card{
     background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:14px;margin-top:14px;
+    box-shadow:0 4px 16px rgba(0,0,0,.25);
   }
-  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px}
+  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px;
+    display:flex;align-items:center;gap:6px}
+
+  .break-card{
+    background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:26px 18px;margin-top:14px;
+    text-align:center;
+  }
+  .break-card .big-icon{font-size:34px}
+  .break-card .big-label{font-size:16px;font-weight:700;margin-top:8px}
+  .break-card .sub-label{font-size:12.5px;color:var(--muted);margin-top:4px}
+
+  .secondary-btn{
+    width:100%;margin-top:14px;padding:12px;font-size:13.5px;font-weight:700;border-radius:10px;
+    background:var(--panel-2);border:1px solid var(--border);color:var(--text);cursor:pointer;
+  }
+  .secondary-btn:hover{border-color:var(--accent)}
+  .secondary-btn:disabled{color:var(--muted);cursor:not-allowed}
   .job-branch{font-size:17px;font-weight:700}
   .job-meta{font-size:12.5px;color:var(--muted);margin-top:4px;line-height:1.6}
   .job-meta b{color:var(--text)}
@@ -154,8 +186,12 @@
   yerine dosya olarak açılmış olabilir. <code>.\scripts\start.ps1</code> ile
   başlatıp bu sayfayı o adresten aç.
 </div>
-<div class="plate-line" id="plateLine"></div>
-<div class="state-badge" id="stateBadge"><span class="dot"></span><span id="stateLabel">—</span></div>
+
+<div class="status-header" id="statusHeader">
+  <div class="state-label"><span id="stateIcon"></span><span id="stateLabel">—</span></div>
+  <div class="plate-line" id="plateLine"></div>
+  <div class="stepper" id="stepper" style="display:none"></div>
+</div>
 
 <div id="content"></div>
 
@@ -163,14 +199,30 @@
 
 <script>
 const STATE_COLORS = {
-  idle: "#6b7688", to_branch: "#4f8cff", at_branch: "#e8b93f",
-  to_customer: "#33c17a", at_customer: "#e8b93f", returning: "#b06bff", off_shift: "#3a4256",
+  idle: "#8a95ab", to_branch: "#4f8cff", at_branch: "#e8b93f",
+  to_customer: "#33c17a", at_customer: "#e8b93f", returning: "#b06bff",
+  on_break: "#f0a63a", off_shift: "#5a6478",
 };
 const STATE_LABELS = {
-  idle: "Boşta", to_branch: "Şubeye gidiyorum", at_branch: "Şubede topluyorlar",
+  idle: "Hazır — iş bekleniyor", to_branch: "Şubeye gidiyorum", at_branch: "Şubede topluyorum",
   to_customer: "Müşteriye gidiyorum", at_customer: "Teslim ediyorum",
-  returning: "Şubeye dönüyorum", off_shift: "Vardiya dışı",
+  returning: "Şubeye dönüyorum", on_break: "Moladasın", off_shift: "Vardiya dışı",
 };
+const STATE_ICONS = {
+  idle: "✅", to_branch: "🏬", at_branch: "📦", to_customer: "🛵",
+  at_customer: "🚪", returning: "↩️", on_break: "☕", off_shift: "🌙",
+};
+
+// STEPS drives the stepper: which states map to which of the 4 stages of an
+// active job, in order. States not listed here (idle/on_break/returning/
+// off_shift) have no active job, so the stepper is hidden entirely for them --
+// see render()'s stepper block.
+const STEPS = [
+  { state: 'to_branch',   label: 'Şubeye Git' },
+  { state: 'at_branch',   label: 'Topla' },
+  { state: 'to_customer', label: 'Müşteriye Git' },
+  { state: 'at_customer', label: 'Teslim Et' },
+];
 
 // courierId comes from ?id=CR-01 in the URL, or the first courier once the
 // roster loads. This IS the "basit demo" identity model that was chosen over
@@ -319,27 +371,62 @@ function renderEmpty(msg) {
   document.getElementById('content').innerHTML = `<div class="empty">${msg}</div>`;
 }
 
-function render(d) {
-  document.getElementById('plateLine').innerHTML = d.courier.plate
-    ? `Aracın: <b>${escapeHtml(d.courier.plate)}</b>` : '';
+// renderStepper draws the 4-stage progress bar (Şubeye Git -> Topla ->
+// Müşteriye Git -> Teslim Et), or hides it entirely when there is no active
+// job to progress through -- directly answers "akış/mantık karışık": a
+// courier should never have to guess which of the four stages they're in.
+function renderStepper(state) {
+  const el = document.getElementById('stepper');
+  const idx = STEPS.findIndex(s => s.state === state);
+  if (idx < 0) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = 'flex';
+  el.innerHTML = STEPS.map((s, i) => {
+    const cls = i === idx ? 'active' : (i < idx ? 'past' : '');
+    return `<div class="step ${cls}">${s.label}</div>`;
+  }).join('');
+}
 
-  const badge = document.getElementById('stateBadge');
+function render(d) {
   const state = d.courier.state;
-  badge.querySelector('.dot').style.background = STATE_COLORS[state] || '#fff';
+  document.getElementById('statusHeader').style.background = STATE_COLORS[state] || '#8a95ab';
+  document.getElementById('stateIcon').textContent = STATE_ICONS[state] || '';
   document.getElementById('stateLabel').textContent = STATE_LABELS[state] || state;
+  document.getElementById('plateLine').innerHTML = d.courier.plate
+    ? `Araç: <b>${escapeHtml(d.courier.plate)}</b>` : '';
+  renderStepper(state);
 
   const content = document.getElementById('content');
 
+  // On a break: a dedicated full screen, not the generic "no orders" empty
+  // state -- a courier who tapped "Molaya Çık" should see THAT clearly
+  // confirmed, not something that reads like an error or an idle accident.
+  if (state === 'on_break') {
+    content.innerHTML = `<div class="break-card">
+      <div class="big-icon">☕</div>
+      <div class="big-label">Moladasın</div>
+      <div class="sub-label">Mola bitene kadar sana yeni sipariş atanmayacak.</div>
+    </div>`;
+    updateButton(d.canEndBreak, 'Molayı Bitir', endBreak);
+    return;
+  }
+
   if (!d.orders || d.orders.length === 0) {
-    content.innerHTML = `<div class="card"><div class="empty">Şu an taşıdığın bir sipariş yok. Yeni bir iş atandığında burada görünecek.</div></div>`;
-    const btn = document.getElementById('completeBtn');
-    if (btn) btn.remove();
-    currentButtonRole = null;
+    const canBreak = d.canStartBreak;
+    content.innerHTML = `<div class="card">
+      <div class="empty">Şu an taşıdığın bir sipariş yok. Yeni bir iş atandığında burada görünecek.</div>
+    </div>`;
+    if (canBreak) {
+      updateButton(true, '☕ Molaya Çık', startBreak);
+    } else {
+      const btn = document.getElementById('completeBtn');
+      if (btn) btn.remove();
+      currentButtonRole = null;
+    }
     return;
   }
 
   const now = new Date(d.now).getTime();
-  const atBranch = d.courier.state === 'at_branch';
+  const atBranch = state === 'at_branch';
   let html;
 
   if (atBranch) {
@@ -349,7 +436,7 @@ function render(d) {
     const readyAt = d.pickupReadyAt ? new Date(d.pickupReadyAt).getTime() : null;
     const waiting = readyAt !== null && now < readyAt;
     html = `<div class="card">
-      <h2>Şubede — Aldığın Sipariş${d.orders.length > 1 ? 'ler' : ''} (${d.orders.length})</h2>
+      <h2>📦 Şubede — Aldığın Sipariş${d.orders.length > 1 ? 'ler' : ''} (${d.orders.length})</h2>
       ${d.orders.map(o => renderOrderBlock(o, false)).join('')}
       ${waiting ? `<div class="job-meta" style="margin-top:12px">⏳ Toplanıyor... <b>${fmtMin(readyAt - now)}</b> kaldı</div>` : ''}
     </div>`;
@@ -365,7 +452,7 @@ function render(d) {
       : `sözden ${fmtMin(promiseBy - now)} önce`;
 
     html = `<div class="card">
-      <h2>Şu anki iş</h2>
+      <h2>🛵 Şu anki iş</h2>
       ${renderOrderBlock(current, true)}
       <div class="job-meta" style="margin-top:8px">
         Söz saati: <b>${new Date(current.promiseBy).toLocaleTimeString('tr-TR', {hour:'2-digit', minute:'2-digit'})}</b>
@@ -375,7 +462,7 @@ function render(d) {
   }
 
   if (d.tour && d.tour.stops && d.tour.stops.length > 1) {
-    html += `<div class="card"><h2>Turun tamamı (${d.tour.stops.length} durak)</h2><div class="manifest">` +
+    html += `<div class="card"><h2>🗺️ Turun tamamı (${d.tour.stops.length} durak)</h2><div class="manifest">` +
       d.tour.stops.map((s, i) => {
         const cls = s.done ? 'done' : (s.current ? 'current' : '');
         const tag = s.done ? 'teslim edildi' : (s.current ? 'şimdi bu siparişe gidiyorum' : 'sırada');
@@ -396,12 +483,16 @@ function render(d) {
 // stale onclick from the previous role can never fire on the wrong endpoint.
 let currentButtonRole = null;
 function updateButton(enabled, label, onClick) {
+  // Break actions get the muted secondary style -- "molaya çık"/"molayı bitir"
+  // are not the urgent, this-is-the-one-thing-you-do action complete/confirm
+  // are, and looking identical to them would blur that distinction.
+  const isBreakAction = label.indexOf('Mola') !== -1;
   let btn = document.getElementById('completeBtn');
   if (!btn || currentButtonRole !== label) {
     if (btn) btn.remove();
     btn = document.createElement('button');
     btn.id = 'completeBtn';
-    btn.className = 'complete-btn';
+    btn.className = isBreakAction ? 'secondary-btn' : 'complete-btn';
     btn.textContent = label;
     btn.onclick = onClick;
     document.getElementById('content').after(btn);
@@ -431,6 +522,8 @@ async function postCourierAction(path, successMsg) {
 
 function completeStop() { postCourierAction('complete', '✓ Teslimat kaydedildi.'); }
 function confirmPickup() { postCourierAction('confirm-pickup', '✓ Siparişler alındı, yola çıkıldı.'); }
+function startBreak() { postCourierAction('break/start', '☕ Molaya çıktın.'); }
+function endBreak() { postCourierAction('break/end', '✓ Moladan döndün, tekrar sipariş alabilirsin.'); }
 
 function showToast(msg) {
   const t = document.getElementById('toast');

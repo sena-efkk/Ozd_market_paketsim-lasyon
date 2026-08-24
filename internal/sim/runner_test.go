@@ -254,3 +254,103 @@ func TestCompleteCurrentStopAdvancesATour(t *testing.T) {
 		t.Fatal("courier lost its TourID after completing one stop of a multi-stop tour")
 	}
 }
+
+func TestStartBreakOnlyFromIdle(t *testing.T) {
+	cfg := testConfig()
+	sc, err := NewScenario(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, ok := firstCourierInState(sc, domain.CourierIdle)
+	if !ok {
+		t.Fatal("expected an idle courier at tick 0")
+	}
+	if err := sc.Runner.StartBreak(c.ID, sc.Clock.Now()); err != nil {
+		t.Fatalf("StartBreak from idle: %v", err)
+	}
+	if c.State != domain.CourierOnBreak {
+		t.Fatalf("state = %v, want on_break", c.State)
+	}
+
+	// A second courier mid-tour must not be able to walk off a delivery.
+	var busy *domain.Courier
+	advanceUntil(t, sc, 20000, func() bool {
+		bc, ok := firstCourierInState(sc, domain.CourierToCustomer)
+		if ok {
+			busy = bc
+		}
+		return ok
+	})
+	if err := sc.Runner.StartBreak(busy.ID, sc.Clock.Now()); err == nil {
+		t.Fatal("StartBreak succeeded on a courier mid-delivery, should be rejected")
+	}
+}
+
+func TestOnBreakCourierIsNotDispatched(t *testing.T) {
+	cfg := testConfig()
+	sc, err := NewScenario(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := sc.Clock.Now()
+	for _, c := range sc.World.Couriers() {
+		if err := sc.Runner.StartBreak(c.ID, now); err != nil {
+			t.Fatalf("StartBreak(%s): %v", c.ID, err)
+		}
+	}
+
+	avail := sc.World.AvailableCouriers(now)
+	if len(avail) != 0 {
+		t.Fatalf("AvailableCouriers() = %d couriers, want 0: an on_break courier must not be dispatchable", len(avail))
+	}
+}
+
+func TestEndBreakReturnsToIdleAndDispatchable(t *testing.T) {
+	cfg := testConfig()
+	sc, err := NewScenario(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, ok := firstCourierInState(sc, domain.CourierIdle)
+	if !ok {
+		t.Fatal("expected an idle courier at tick 0")
+	}
+	now := sc.Clock.Now()
+	if err := sc.Runner.StartBreak(c.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.Runner.EndBreak(c.ID, now); err != nil {
+		t.Fatalf("EndBreak: %v", err)
+	}
+	if c.State != domain.CourierIdle {
+		t.Fatalf("state = %v, want idle", c.State)
+	}
+
+	found := false
+	for _, avail := range sc.World.AvailableCouriers(now) {
+		if avail.ID == c.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("courier is idle after EndBreak but AvailableCouriers does not list it")
+	}
+}
+
+func TestEndBreakRejectsWrongState(t *testing.T) {
+	cfg := testConfig()
+	sc, err := NewScenario(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := firstCourierInState(sc, domain.CourierIdle)
+	if !ok {
+		t.Fatal("expected an idle courier at tick 0")
+	}
+	if err := sc.Runner.EndBreak(c.ID, sc.Clock.Now()); err == nil {
+		t.Fatal("EndBreak on a courier that never started a break should be rejected")
+	}
+}

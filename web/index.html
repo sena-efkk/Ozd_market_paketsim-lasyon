@@ -359,12 +359,13 @@ const COURIER_COLORS = {
   to_customer: "#33c17a",
   at_customer: "#e8b93f",
   returning:   "#b06bff",
+  on_break:    "#f0a63a",
   off_shift:   "#3a4256",
 };
 const COURIER_LABELS = {
   idle: "Boşta", to_branch: "Şubeye gidiyor", at_branch: "Şubede bekliyor",
   to_customer: "Müşteriye gidiyor", at_customer: "Teslim ediyor",
-  returning: "Dönüyor", off_shift: "Vardiya dışı",
+  returning: "Dönüyor", on_break: "Molada", off_shift: "Vardiya dışı",
 };
 const ORDER_COLORS = {
   pending: "#ffffff", assigned: "#4f8cff", picking: "#e8b93f",
@@ -636,7 +637,7 @@ function renderCourierList(couriers) {
   const el = document.getElementById('courierList');
   // Travelling couriers first, then idle: the ones doing something are the ones
   // worth watching, and a list that reorders on every poll is unusable.
-  const order = { to_customer: 0, at_customer: 1, to_branch: 2, at_branch: 3, returning: 4, idle: 5, off_shift: 6 };
+  const order = { to_customer: 0, at_customer: 1, to_branch: 2, at_branch: 3, returning: 4, idle: 5, on_break: 6, off_shift: 7 };
   const sorted = [...couriers].sort((a, b) =>
     (order[a.state] ?? 9) - (order[b.state] ?? 9) || a.id.localeCompare(b.id));
 

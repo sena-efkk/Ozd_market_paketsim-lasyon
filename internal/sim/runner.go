@@ -197,6 +197,52 @@ func (r *Runner) CompleteCurrentStop(courierID string, now time.Time) error {
 	return nil
 }
 
+// StartBreak takes a courier off dispatch until it explicitly ends the break
+// (EndBreak) -- a real courier does not work 24/7, and this is the courier
+// panel's own "Molaya Çık" button.
+//
+// Only valid from CourierIdle: a courier already mid-tour cannot walk off a
+// delivery, and one already on a break or off shift has nothing to start.
+// CourierOnBreak is excluded from CourierState.Available(), so the instant
+// this returns, no policy's Tick will consider this courier for a new order --
+// no change to AvailableCouriers or any policy was needed for that guarantee,
+// it falls out of the existing Available() check for free.
+func (r *Runner) StartBreak(courierID string, now time.Time) error {
+	c, ok := r.World.Courier(courierID)
+	if !ok {
+		return fmt.Errorf("runner: unknown courier %q", courierID)
+	}
+	if c.State != domain.CourierIdle {
+		return fmt.Errorf("runner: courier %s is %s, can only start a break while idle", c.ID, c.State)
+	}
+	c.State = domain.CourierOnBreak
+	r.World.log.Info("courier started a break",
+		obs.KeyEvent, "courier.break_started",
+		obs.KeyCourierID, c.ID,
+		obs.SimTime(now),
+	)
+	return nil
+}
+
+// EndBreak returns a courier to CourierIdle, making it dispatchable again on
+// the very next tick -- the courier panel's own "Molayı Bitir" button.
+func (r *Runner) EndBreak(courierID string, now time.Time) error {
+	c, ok := r.World.Courier(courierID)
+	if !ok {
+		return fmt.Errorf("runner: unknown courier %q", courierID)
+	}
+	if c.State != domain.CourierOnBreak {
+		return fmt.Errorf("runner: courier %s is %s, not on a break to end", c.ID, c.State)
+	}
+	c.State = domain.CourierIdle
+	r.World.log.Info("courier ended a break",
+		obs.KeyEvent, "courier.break_ended",
+		obs.KeyCourierID, c.ID,
+		obs.SimTime(now),
+	)
+	return nil
+}
+
 func (r *Runner) spawnArrivals(now time.Time) {
 	// A loop, not an if: at high simulated speed several arrivals can fall
 	// inside one tick, and dropping the extras would quietly reduce the load.
@@ -221,7 +267,11 @@ func (r *Runner) moveCouriers(now time.Time) {
 			r.waitForHandover(c, now)
 		case domain.CourierReturning:
 			r.driveHome(c, now)
-		case domain.CourierIdle:
+		case domain.CourierIdle, domain.CourierOnBreak:
+			// A break does not pause the shift clock -- if it ends mid-break,
+			// the courier goes off shift exactly as an idle one would, rather
+			// than waiting forever for a manual "molayı bitir" that shift end
+			// has already made moot.
 			if !now.Before(c.ShiftEnd) {
 				c.State = domain.CourierOffShift
 			}

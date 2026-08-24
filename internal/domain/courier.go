@@ -13,6 +13,7 @@ const (
 	CourierToCustomer                     // carrying the order
 	CourierAtCustomer                     // handing the basket over
 	CourierReturning                      // heading back to a base
+	CourierOnBreak                        // courier-initiated, not dispatchable
 	CourierOffShift
 )
 
@@ -23,6 +24,7 @@ var courierStateNames = map[CourierState]string{
 	CourierToCustomer: "to_customer",
 	CourierAtCustomer: "at_customer",
 	CourierReturning:  "returning",
+	CourierOnBreak:    "on_break",
 	CourierOffShift:   "off_shift",
 }
 
@@ -44,6 +46,10 @@ func (s CourierState) MarshalJSON() ([]byte, error) {
 // CourierToCustomer, none of which are available, so no policy can hand it
 // another order until the whole tour is finished. Widening this set would
 // silently re-introduce dynamic insertion.
+//
+// CourierOnBreak is excluded the same way: a courier who has taken a break
+// (see Runner.StartBreak) must not be handed a new order mid-break, exactly
+// like a mid-tour courier must not be handed a second one.
 func (s CourierState) Available() bool { return s == CourierIdle || s == CourierReturning }
 
 // Courier is a delivery rider.

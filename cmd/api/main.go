@@ -81,6 +81,8 @@ func main() {
 	mux.HandleFunc("GET /api/courier/{id}", srv.handleCourierDetail)
 	mux.HandleFunc("POST /api/courier/{id}/complete", srv.handleCourierComplete)
 	mux.HandleFunc("POST /api/courier/{id}/confirm-pickup", srv.handleCourierConfirmPickup)
+	mux.HandleFunc("POST /api/courier/{id}/break/start", srv.handleCourierStartBreak)
+	mux.HandleFunc("POST /api/courier/{id}/break/end", srv.handleCourierEndBreak)
 	mux.HandleFunc("POST /api/orders", srv.handleInjectOrder)
 	mux.HandleFunc("POST /api/control", srv.handleControl)
 	mux.HandleFunc("POST /api/reset", srv.handleReset)
@@ -471,6 +473,12 @@ type courierDetailPayload struct {
 	CanConfirmPickup bool       `json:"canConfirmPickup"`
 	PickupReadyAt    *time.Time `json:"pickupReadyAt,omitempty"`
 
+	// CanStartBreak/CanEndBreak gate the panel's "Molaya Çık" / "Molayı Bitir"
+	// buttons the same way: true only when Runner.StartBreak/EndBreak would
+	// actually succeed right now (idle, respectively on_break).
+	CanStartBreak bool `json:"canStartBreak"`
+	CanEndBreak   bool `json:"canEndBreak"`
+
 	Provenance metrics.Provenance `json:"provenance"`
 }
 
@@ -545,6 +553,8 @@ func (s *server) buildCourierDetail(id string) (courierDetailPayload, bool) {
 		CanComplete:      c.State == domain.CourierToCustomer || c.State == domain.CourierAtCustomer,
 		CanConfirmPickup: canConfirmPickup,
 		PickupReadyAt:    pickupReadyAt,
+		CanStartBreak:    c.State == domain.CourierIdle,
+		CanEndBreak:      c.State == domain.CourierOnBreak,
 		Provenance:       sc.Prov,
 	}, true
 }
@@ -587,6 +597,50 @@ func (s *server) handleCourierConfirmPickup(w http.ResponseWriter, r *http.Reque
 		map[string]string{"action": "pickup"})
 	s.log.Info("courier confirmed pickup",
 		obs.KeyEvent, "api.courier_confirmed_pickup",
+		obs.KeyCourierID, id,
+		obs.KeyRequestID, obs.RequestID(r.Context()),
+		obs.SimTime(now),
+	)
+	payload, ok := s.buildCourierDetail(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown courier %q", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *server) handleCourierStartBreak(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sc := s.scenario()
+	now := sc.Clock.Now()
+	if err := sc.Runner.StartBreak(id, now); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.log.Info("courier started a break",
+		obs.KeyEvent, "api.courier_break_started",
+		obs.KeyCourierID, id,
+		obs.KeyRequestID, obs.RequestID(r.Context()),
+		obs.SimTime(now),
+	)
+	payload, ok := s.buildCourierDetail(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown courier %q", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *server) handleCourierEndBreak(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sc := s.scenario()
+	now := sc.Clock.Now()
+	if err := sc.Runner.EndBreak(id, now); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.log.Info("courier ended a break",
+		obs.KeyEvent, "api.courier_break_ended",
 		obs.KeyCourierID, id,
 		obs.KeyRequestID, obs.RequestID(r.Context()),
 		obs.SimTime(now),
