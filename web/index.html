@@ -27,12 +27,44 @@
   .clock b{color:var(--accent)}
 
   .panel{
-    position:absolute;top:64px;right:16px;bottom:16px;width:340px;z-index:5;
+    position:absolute;top:64px;right:16px;bottom:16px;width:360px;z-index:5;
     background:var(--panel);border:1px solid var(--border);border-radius:14px;
-    display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.4);
+    display:flex;flex-direction:column;overflow:visible;box-shadow:0 12px 40px rgba(0,0,0,.4);
+    transition:transform .32s cubic-bezier(.4,0,.2,1);
   }
-  .panel-scroll{overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:14px}
-  .section-title{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 8px}
+  /* Collapsed: slide the panel almost entirely off to the right, leaving only
+     the toggle tab (which lives at the panel's own left edge, see below)
+     sticking out over the map so it stays clickable to reopen. */
+  .panel.collapsed{ transform:translateX(calc(100% - 6px)); }
+  .panel-inner{display:flex;flex-direction:column;overflow:hidden;border-radius:inherit;height:100%;background:var(--panel)}
+  .panel-toggle{
+    position:absolute;top:50%;left:0;transform:translate(-100%,-50%);
+    width:30px;height:68px;background:var(--panel);border:1px solid var(--border);border-right:none;
+    border-radius:10px 0 0 10px;display:flex;align-items:center;justify-content:center;
+    cursor:pointer;box-shadow:-6px 0 16px rgba(0,0,0,.3);color:var(--muted);
+    transition:color .15s;user-select:none;
+  }
+  .panel-toggle:hover{color:var(--text)}
+  .panel-toggle svg{width:14px;height:14px;transition:transform .32s cubic-bezier(.4,0,.2,1)}
+  .panel.collapsed .panel-toggle svg{transform:rotate(180deg)}
+  .panel-scroll{overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:16px}
+  .panel-section{padding-bottom:16px;border-bottom:1px solid var(--border)}
+  .panel-section:last-child{border-bottom:none;padding-bottom:0}
+  .section-title{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 8px;
+    display:flex;align-items:center;gap:6px}
+  .info-btn{
+    width:15px;height:15px;border-radius:50%;background:var(--panel-2);border:1px solid var(--border);
+    color:var(--muted);font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;
+    cursor:pointer;flex:0 0 auto;text-transform:none;letter-spacing:0;
+  }
+  .info-btn:hover{border-color:var(--accent);color:var(--text)}
+  .info-box{
+    font-size:11.5px;line-height:1.6;color:var(--muted);background:var(--panel-2);border:1px solid var(--border);
+    border-radius:8px;padding:9px 11px;margin:-2px 0 8px;display:none;
+  }
+  .info-box.open{display:block}
+  .info-box b{color:var(--text)}
+  .info-box code{background:var(--bg);border-radius:4px;padding:1px 4px;font-size:11px;color:var(--good)}
 
   .kpi-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .kpi{background:var(--panel-2);border:1px solid var(--border);border-radius:10px;padding:10px}
@@ -82,6 +114,21 @@
   .bar{height:4px;background:var(--border);border-radius:3px;overflow:hidden;margin-top:5px}
   .bar > i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .35s linear}
 
+  /* per-courier order manifest: the exact sequence of orders a courier is
+     carrying, one line per stop, so "which orders did this courier take" is
+     never a guess from a single destination line. */
+  .manifest{display:flex;flex-direction:column;gap:2px;margin-top:6px;font-variant-numeric:tabular-nums}
+  .manifest .stop{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);padding:2px 0}
+  .manifest .stop .n{
+    width:15px;height:15px;border-radius:50%;background:var(--panel);border:1px solid var(--border);
+    display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;flex:0 0 auto;
+  }
+  .manifest .stop.done{opacity:.55;text-decoration:line-through}
+  .manifest .stop.done .n{background:var(--good);border-color:var(--good);color:#0b1220;text-decoration:none}
+  .manifest .stop.current{color:var(--text)}
+  .manifest .stop.current .n{background:var(--accent);border-color:var(--accent);color:#fff}
+  .manifest .stop .oid{font-weight:600}
+
   /* branch cards */
   .branch-list{display:flex;flex-direction:column;gap:5px}
   .branch-row{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12px}
@@ -93,10 +140,26 @@
   .loadbar{height:4px;background:var(--border);border-radius:3px;overflow:hidden;margin-top:5px}
   .loadbar > i{display:block;height:100%;border-radius:3px;transition:width .35s linear}
 
-  .feed{display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto}
+  .feed{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto}
   .feed-item{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11.5px;line-height:1.5}
   .feed-item .id{color:var(--accent);font-weight:600}
   .feed-item .time{color:var(--muted);float:right}
+  .feed-head{display:flex;align-items:center;margin-bottom:4px}
+  .feed-verdict{font-size:12px;font-weight:600;margin-bottom:2px;display:flex;align-items:center;gap:5px}
+  .fv-icon{display:inline-flex;width:15px;height:15px;border-radius:50%;align-items:center;justify-content:center;
+    font-size:9px;flex:0 0 auto;color:#0b1220;font-weight:800}
+  .fv-icon.ok{background:var(--good)}
+  .fv-icon.wait{background:var(--warn)}
+  .feed-terms{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+  .feed-terms .term{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 7px;
+    font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .feed-terms .term b{color:var(--text);font-weight:700}
+  .feed-raw{margin-top:7px;font-size:10.5px;color:var(--muted)}
+  .feed-raw summary{cursor:pointer;color:var(--accent);list-style:none}
+  .feed-raw summary::-webkit-details-marker{display:none}
+  .feed-raw summary:hover{text-decoration:underline}
+  .feed-raw[open] summary{margin-bottom:5px}
+  .feed-raw .raw-text{color:var(--muted)}
 
   .toast{
     position:absolute;left:50%;bottom:26px;transform:translateX(-50%);z-index:6;
@@ -136,6 +199,37 @@
     width:11px;height:11px;border-radius:2px;border:1px solid rgba(255,255,255,.8);
   }
   .order-marker.fresh{animation:pulse 1.1s ease-out 2;}
+  /* A stop on the selected courier's multi-drop tour: bigger, circular, and
+     carrying its position number as text -- distinct from the plain square
+     used for every other order so a bundled tour reads at a glance. */
+  .order-marker.tour-stop{
+    width:19px;height:19px;border-radius:50%;border:2px solid var(--accent);
+    display:flex;align-items:center;justify-content:center;
+    font-size:10px;font-weight:700;color:#0b1220;
+  }
+  .order-marker.tour-stop.tour-current{border-color:#fff;box-shadow:0 0 0 2px var(--accent);}
+
+  /* The selected courier's tour, drawn as a dedicated overlay independent of
+     the plain order markers above. Two reasons this is separate rather than
+     just recolouring the existing marker: (1) a delivered order's normal
+     colour (ORDER_COLORS.delivered, a near-black "faded out" tone) is
+     correct for the general map -- forty completed orders in bright green
+     would be noise -- but wrong for a tour someone is actively inspecting,
+     where "already delivered" is exactly the thing worth seeing clearly;
+     (2) it is driven straight from courier.tour.stops (destination included),
+     not from the general bounded orders list, so an early stop delivered
+     minutes ago is guaranteed to still be drawn even if it has since aged out
+     of the dashboard's capped terminal-orders window. Size and colour are
+     deliberately loud -- this is the view for "show me exactly what this
+     courier is carrying," not a passive status dot. */
+  .tour-stop-marker{
+    width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-size:13px;font-weight:800;color:#0b1220;border:3px solid #fff;
+    box-shadow:0 3px 10px rgba(0,0,0,.5);
+  }
+  .tour-stop-marker.done{background:var(--good);}       /* teslim edildi */
+  .tour-stop-marker.pending{background:var(--warn);}    /* henüz teslim edilmedi */
+  .tour-stop-marker.current{box-shadow:0 0 0 4px var(--accent), 0 3px 10px rgba(0,0,0,.5);}
   @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,255,255,.7)}100%{box-shadow:0 0 0 14px rgba(255,255,255,0)}}
 
   .maplibregl-popup-content{background:var(--panel);color:var(--text);border:1px solid var(--border);
@@ -155,20 +249,25 @@
 <div class="hint">Haritada boş bir noktaya tıklayarak yeni bir sipariş oluşturabilirsiniz.</div>
 <div class="toast" id="toast"></div>
 
-<div class="panel">
+<div class="panel" id="panel">
+  <div class="panel-toggle" id="panelToggle" title="Paneli aç/kapat">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"></polyline></svg>
+  </div>
+  <div class="panel-inner">
   <div class="panel-scroll">
 
-    <div>
+    <div class="panel-section">
       <div class="section-title">Performans</div>
       <div class="kpi-grid" id="kpis"></div>
     </div>
 
-    <div>
+    <div class="panel-section">
       <div class="section-title">Kontrol</div>
       <div class="row" style="margin-bottom:8px">
         <select id="policySelect">
           <option value="greedy">Anlık Atama (Greedy)</option>
           <option value="batched">Toplu Atama (Batched)</option>
+          <option value="bundled">Çok Duraklı Tur (Bundled)</option>
         </select>
       </div>
       <div class="row" style="margin-bottom:8px">
@@ -181,31 +280,67 @@
       <div class="speedbar" id="speedbar"></div>
     </div>
 
-    <div>
+    <div class="panel-section">
       <div class="section-title">Kuryeler <span class="hint-inline">(tıkla → haritada takip et)</span></div>
       <div class="courier-list" id="courierList"></div>
     </div>
 
-    <div>
+    <div class="panel-section">
       <div class="section-title">Şubeler <span class="hint-inline">(yoğunluğa göre sıralı)</span></div>
       <div class="branch-list" id="branchList"></div>
     </div>
 
-    <div>
+    <div class="panel-section">
       <div class="section-title">Kurye Durumu (renk anahtarı)</div>
       <div class="legend" id="courierLegend"></div>
     </div>
 
-    <div>
-      <div class="section-title">Son Kararlar</div>
+    <div class="panel-section">
+      <div class="section-title">
+        Son Kararlar
+        <span class="info-btn" id="feedInfoBtn" title="Bu ne demek?">?</span>
+      </div>
+      <div class="info-box" id="feedInfoBox">
+        Sistemin her siparişi <b>neden</b> o kurye/şubeye verdiğini gösteren otomatik
+        gerekçe kaydı — motorun maliyet hesaplamasının çıktısı, yorum değil.
+        Metinler İngilizce üretiliyor çünkü karar motoru öyle yazıldı; şu kalıpla okunur:<br><br>
+        <code>Chose CR-03 via Ataevler: ETA 18:42 (12 min to spare)</code><br>
+        → CR-03 kuryesi <b>Ataevler</b> şubesinden gönderildi, tahmini varış <b>18:42</b>,
+        sözü <b>12 dakika</b> önce tutuyor.<br><br>
+        <code>Score 850 = customer_wait 620 + courier_distance 140 + ...</code><br>
+        → o seçimin puanını oluşturan kalemler (müşteri bekleme süresi, kurye mesafesi,
+        şube yoğunluğu, gecikme cezası...) — <b>düşük puan daha iyi</b> seçenek demektir.<br><br>
+        <code>Runner-up ... costs 210 more, driven by branch_load</code><br>
+        → ikinci en iyi seçeneğin neden elenmediği: hangi kalemde daha pahalıya geldiği.
+      </div>
       <div class="feed" id="feed"></div>
     </div>
 
-    <div>
-      <div class="section-title">Veri Sınırları</div>
+    <div class="panel-section">
+      <div class="section-title">
+        Veri Sınırları
+        <span class="info-btn" id="trafficInfoBtn" title="Trafik verisi neden yok?">?</span>
+      </div>
+      <div class="info-box" id="trafficInfoBox">
+        <b>Trafik verisi neden gerçek değil (varsayılan modda):</b><br><br>
+        Sistem üç yol/trafik kaynağından biriyle çalışabilir, şu an hangisiyle
+        çalıştığı aşağıdaki uyarıda yazıyor:<br><br>
+        • <b>analytic</b> (varsayılan): kuş uçuşu mesafe × sabit çarpan, hiç ağ
+        çağrısı yok — sıfır bağımlılık, ama trafik tamamen elle ayarlanmış bir
+        saat-dilimi tablosundan geliyor, ölçüm değil.<br>
+        • <b>osrm</b> (<code>-route osrm</code>): gerçek yol geometrisi ve mesafe,
+        ama OSRM'in kendi trafik verisi yok — süre yine aynı saat-dilimi tablosuyla
+        hesaplanıyor.<br>
+        • <b>google</b> (<code>-route google</code> + API anahtarı): Google'ın
+        gerçek, ölçülmüş canlı trafik oranını kullanır — tek gerçek trafik kaynağı,
+        ama ücretli ve bir anahtar gerektirdiği için varsayılan değil.<br><br>
+        Hangisi aktifse üstteki uyarı metni ona göre değişir; bu panel asla
+        "trafik gerçek" demez çünkü değilse yalan söylemiş olur.
+      </div>
       <div class="caveat" id="caveat"></div>
     </div>
 
+  </div>
   </div>
 </div>
 
@@ -218,12 +353,14 @@ const COURIER_COLORS = {
   to_branch:   "#4f8cff",
   at_branch:   "#e8b93f",
   to_customer: "#33c17a",
+  at_customer: "#e8b93f",
   returning:   "#b06bff",
   off_shift:   "#3a4256",
 };
 const COURIER_LABELS = {
   idle: "Boşta", to_branch: "Şubeye gidiyor", at_branch: "Şubede bekliyor",
-  to_customer: "Müşteriye gidiyor", returning: "Dönüyor", off_shift: "Vardiya dışı",
+  to_customer: "Müşteriye gidiyor", at_customer: "Teslim ediyor",
+  returning: "Dönüyor", off_shift: "Vardiya dışı",
 };
 const ORDER_COLORS = {
   pending: "#ffffff", assigned: "#4f8cff", picking: "#e8b93f",
@@ -232,6 +369,22 @@ const ORDER_COLORS = {
 const ORDER_LABELS = {
   pending: "Bekliyor", assigned: "Atandı", picking: "Toplanıyor",
   in_transit: "Yolda", delivered: "Teslim edildi", dropped: "İptal",
+};
+
+// TERM_LABELS translates the cost engine's internal term names (see
+// internal/optimizer/engine.go / tour.go, e.g. Engine.Score's cb.Add calls)
+// for the "Son Kararlar" feed. The engine's own vocabulary stays English --
+// that code is measured and tested against those exact strings -- this map is
+// purely a presentation layer on top, so changing it can never affect a
+// measured result.
+const TERM_LABELS = {
+  customer_wait: "Müşteri bekleme",
+  lateness: "Gecikme cezası",
+  courier_distance: "Kurye mesafesi",
+  courier_idle: "Kurye bekleme (şubede)",
+  branch_load: "Şube yoğunluğu",
+  queue_wait_info: "Sırada bekleme (bilgi)",
+  handover_info: "Teslim süresi (bilgi)",
 };
 
 document.getElementById('courierLegend').innerHTML = Object.entries(COURIER_LABELS).map(([k,label]) =>
@@ -260,12 +413,131 @@ function syncSpeedButtons(speed) {
   }
 }
 
-const map = new maplibregl.Map({ container: 'map', style: MAP_STYLE, center: BURSA_CENTER, zoom: 11.6 });
-map.addControl(new maplibregl.NavigationControl(), 'top-left');
+// --- map provider adapter ---------------------------------------------------
+//
+// Two implementations behind one interface: OpenFreeMap/MapLibre (no key, the
+// default) and Google Maps JavaScript API (opt-in -- used when the server
+// hands back a browser key from /api/config). Everything below this point
+// that draws on the map -- branch/courier/order markers, the selected
+// courier's route -- goes through MAP.*, so it renders identically either way.
+//
+// This is NOT the same key as the Go backend's GOOGLE_MAPS_API_KEY (server-side
+// Routes API, must never reach a browser). A Maps JavaScript API key is meant
+// to be embedded in client-side code -- Google's own security model for it is
+// an HTTP-referrer restriction in Cloud Console, not secrecy -- so this one
+// being visible in the page source and network tab is expected, not a leak.
+let MAP = null;
+
+function emptyLine() { return { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: {} }; }
+function lineOf(points) {
+  return { type: 'Feature', properties: {},
+    geometry: { type: 'LineString', coordinates: (points || []).map(p => [p.lng, p.lat]) } };
+}
+
+function createMapLibreImpl() {
+  const map = new maplibregl.Map({ container: 'map', style: MAP_STYLE, center: BURSA_CENTER, zoom: 11.6 });
+  map.addControl(new maplibregl.NavigationControl(), 'top-left');
+
+  // GeoJSON sources can only be added once the style has finished parsing.
+  // Deliberately not gated on map.isStyleLoaded() -- that flag stays false
+  // whenever the tab is hidden/backgrounded, and gating on it means the route
+  // silently never draws in exactly that case. Instead this just retries on
+  // every call (i.e. every poll) until it succeeds once.
+  function ensureRouteSource(name, color, width) {
+    if (map.getSource(name)) return true;
+    if (!map.getStyle()) return false;
+    try {
+      map.addSource(name, { type: 'geojson', data: emptyLine() });
+      map.addLayer({ id: name + '-layer', type: 'line', source: name,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': color, 'line-width': width, 'line-opacity': 0.9 } });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  return {
+    createMarker(lng, lat, el) { return new maplibregl.Marker({element: el}).setLngLat([lng, lat]).addTo(map); },
+    setMarkerPos(h, lng, lat) { h.setLngLat([lng, lat]); },
+    removeMarker(h) { h.remove(); },
+    setZIndex() {}, // caller already sets el.style.zIndex directly, which MapLibre honours
+    flyTo(lng, lat, zoom) { map.flyTo({ center: [lng, lat], zoom, duration: 800 }); },
+    onClick(cb) { map.on('click', e => cb({ lng: e.lngLat.lng, lat: e.lngLat.lat })); },
+    setRouteLine(name, points, color, width) {
+      if (!ensureRouteSource(name, color, width)) return;
+      map.getSource(name).setData(points && points.length ? lineOf(points) : emptyLine());
+    },
+  };
+}
+
+function loadGoogleMapsScript(key) {
+  return new Promise((resolve, reject) => {
+    window.__gmapsReady = resolve;
+    const s = document.createElement('script');
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&libraries=marker&loading=async&callback=__gmapsReady`;
+    s.onerror = () => reject(new Error('google maps script failed to load'));
+    document.head.appendChild(s);
+  });
+}
+
+function createGoogleImpl() {
+  const map = new google.maps.Map(document.getElementById('map'), {
+    center: { lat: BURSA_CENTER[1], lng: BURSA_CENTER[0] }, zoom: 11.6,
+    // DEMO_MAP_ID is Google's own public id for exactly this: Advanced Markers
+    // work with it out of the box, no Cloud Console setup required. It stamps a
+    // small "for development purposes only" watermark on the map -- swap in a
+    // real Map ID (Cloud Console -> Map Management -> Create Map ID, still
+    // free) to drop that once this leaves the demo stage.
+    mapId: 'DEMO_MAP_ID',
+    clickableIcons: false,
+  });
+  const AdvancedMarkerElement = google.maps.marker.AdvancedMarkerElement;
+  const polylines = {};
+  function ensurePolyline(name, color, width) {
+    if (!polylines[name]) {
+      polylines[name] = new google.maps.Polyline({ map, path: [], strokeColor: color, strokeWeight: width, strokeOpacity: 0.9 });
+    }
+    return polylines[name];
+  }
+
+  return {
+    createMarker(lng, lat, el) { return new AdvancedMarkerElement({ map, position: {lat, lng}, content: el }); },
+    setMarkerPos(h, lng, lat) { h.position = { lat, lng }; },
+    removeMarker(h) { h.map = null; },
+    setZIndex(h, z) { h.zIndex = z; },
+    flyTo(lng, lat, zoom) { map.panTo({ lat, lng }); map.setZoom(zoom); },
+    onClick(cb) { map.addListener('click', e => cb({ lng: e.latLng.lng(), lat: e.latLng.lat() })); },
+    setRouteLine(name, points, color, width) {
+      ensurePolyline(name, color, width).setPath((points || []).map(p => ({ lat: p.lat, lng: p.lng })));
+    },
+  };
+}
+
+// bootMap asks the server whether a browser-usable Google key is configured
+// and picks the provider accordingly. Data polling (below) does not wait on
+// this -- the KPI panel, courier list, etc. render immediately regardless of
+// which map backend is still loading, or whether it fails.
+async function bootMap() {
+  let cfg = {};
+  try { cfg = await (await fetch('/api/config')).json(); } catch (e) { /* fall through to MapLibre */ }
+  if (cfg.googleMapsJsKey) {
+    try {
+      await loadGoogleMapsScript(cfg.googleMapsJsKey);
+      MAP = createGoogleImpl();
+    } catch (e) {
+      console.error('Google Maps failed to load, falling back to OpenFreeMap:', e);
+      MAP = createMapLibreImpl();
+    }
+  } else {
+    MAP = createMapLibreImpl();
+  }
+  MAP.onClick(handleMapClick);
+}
+bootMap();
 
 const branchMarkers = new Map();
 const courierMarkers = new Map();
 const orderMarkers = new Map();
+const tourStopMarkers = new Map(); // orderId -> {h, el}, only the selected courier's tour
 const seenOrderIds = new Set();
 
 // selectedCourier drives the map focus and the drawn route. lastState is kept so
@@ -280,39 +552,40 @@ function loadColor(util) {
 }
 
 function renderBranches(branches) {
+  if (!MAP) return;
   const seen = new Set();
   for (const b of branches) {
     seen.add(b.id);
-    let m = branchMarkers.get(b.id);
+    let rec = branchMarkers.get(b.id);
     const util = b.utilisation || 0;
     const color = util > 0.75 ? '#e5545f' : (util > 0.40 ? '#e8b93f' : '#33c17a');
-    if (!m) {
+    if (!rec) {
       const el = document.createElement('div');
       el.className = 'branch-marker';
-      m = new maplibregl.Marker({element: el}).setLngLat([b.loc.lng, b.loc.lat]).addTo(map);
-      branchMarkers.set(b.id, m);
+      rec = { h: MAP.createMarker(b.loc.lng, b.loc.lat, el), el };
+      branchMarkers.set(b.id, rec);
     }
-    const el = m.getElement();
-    el.style.background = color;
-    el.textContent = b.queueDepth > 0 ? ('+' + b.queueDepth) : '';
-    el.title = `${b.name}\nToplayıcı: ${b.busy}/${b.pickers} dolu, kuyrukta ${b.queueDepth}\nDoluluk: %${Math.round(util*100)}`;
+    rec.el.style.background = color;
+    rec.el.textContent = b.queueDepth > 0 ? ('+' + b.queueDepth) : '';
+    rec.el.title = `${b.name}\nToplayıcı: ${b.busy}/${b.pickers} dolu, kuyrukta ${b.queueDepth}\nDoluluk: %${Math.round(util*100)}`;
   }
-  for (const [id, m] of branchMarkers) if (!seen.has(id)) { m.remove(); branchMarkers.delete(id); }
+  for (const [id, rec] of branchMarkers) if (!seen.has(id)) { MAP.removeMarker(rec.h); branchMarkers.delete(id); }
 }
 
 function renderCouriers(couriers) {
+  if (!MAP) return;
   const seen = new Set();
   for (const c of couriers) {
     seen.add(c.id);
-    let m = courierMarkers.get(c.id);
-    if (!m) {
+    let rec = courierMarkers.get(c.id);
+    if (!rec) {
       const el = document.createElement('div');
       el.className = 'courier-marker';
-      m = new maplibregl.Marker({element: el}).setLngLat([c.loc.lng, c.loc.lat]).addTo(map);
-      courierMarkers.set(c.id, m);
+      rec = { h: MAP.createMarker(c.loc.lng, c.loc.lat, el), el };
+      courierMarkers.set(c.id, rec);
     }
-    m.setLngLat([c.loc.lng, c.loc.lat]);
-    const el = m.getElement();
+    MAP.setMarkerPos(rec.h, c.loc.lng, c.loc.lat);
+    const el = rec.el;
     el.style.background = COURIER_COLORS[c.state] || '#fff';
     el.title = `${c.id} — ${COURIER_LABELS[c.state] || c.state}\n${(c.distanceM/1000).toFixed(1)} km katetti`;
     el.style.opacity = c.state === 'off_shift' ? '0.35' : '1';
@@ -326,18 +599,40 @@ function renderCouriers(couriers) {
     // the top-left corner of the map. Growth stays centred because the anchor
     // offset lives in the same transform the marker keeps.
     el.classList.toggle('selected', c.id === selectedCourier);
-    el.style.zIndex = (c.id === selectedCourier) ? '10' : '';
+    const z = (c.id === selectedCourier) ? 10 : 0;
+    el.style.zIndex = z || '';
+    MAP.setZIndex(rec.h, z);
   }
-  for (const [id, m] of courierMarkers) if (!seen.has(id)) { m.remove(); courierMarkers.delete(id); }
+  for (const [id, rec] of courierMarkers) if (!seen.has(id)) { MAP.removeMarker(rec.h); courierMarkers.delete(id); }
 }
 
 const LEG_LABELS = { to_branch: 'şubeye', to_customer: 'müşteriye', returning: 'dönüşte' };
+
+// courierManifestHTML answers "which orders did this courier take, in what
+// order" -- explicitly, not implied by a single destination line. Multi-stop
+// tours get a numbered checklist (done / current / pending); a plain
+// single-order dispatch still names its one order, so the answer is never
+// just "it's going somewhere".
+function courierManifestHTML(c) {
+  if (c.tour && c.tour.stops && c.tour.stops.length > 1) {
+    const rows = c.tour.stops.map((s, i) => {
+      const cls = s.done ? 'done' : (s.current ? 'current' : '');
+      const tag = s.done ? 'teslim edildi' : (s.current ? 'şimdi bu siparişe gidiyor' : 'sırada');
+      return `<div class="stop ${cls}"><span class="n">${i + 1}</span><span class="oid">${s.orderId}</span><span style="margin-left:auto;color:var(--muted)">${tag}</span></div>`;
+    }).join('');
+    return `<div class="manifest">${rows}</div>`;
+  }
+  if (c.assignmentId && c.state !== 'idle' && c.state !== 'off_shift' && c.state !== 'returning') {
+    return `<div class="manifest"><div class="stop current"><span class="n">1</span><span class="oid">${c.assignmentId}</span><span style="margin-left:auto;color:var(--muted)">taşıdığı sipariş</span></div></div>`;
+  }
+  return '';
+}
 
 function renderCourierList(couriers) {
   const el = document.getElementById('courierList');
   // Travelling couriers first, then idle: the ones doing something are the ones
   // worth watching, and a list that reorders on every poll is unusable.
-  const order = { to_customer: 0, to_branch: 1, at_branch: 2, returning: 3, idle: 4, off_shift: 5 };
+  const order = { to_customer: 0, at_customer: 1, to_branch: 2, at_branch: 3, returning: 4, idle: 5, off_shift: 6 };
   const sorted = [...couriers].sort((a, b) =>
     (order[a.state] ?? 9) - (order[b.state] ?? 9) || a.id.localeCompare(b.id));
 
@@ -352,6 +647,10 @@ function renderCourierList(couriers) {
       body = `<div class="meta">${LEG_LABELS[c.leg.kind] || c.leg.kind} · %${pct} gitti · ${km} km / ${min} dk kaldı</div>
               <div class="bar"><i style="width:${pct}%"></i></div>`;
     }
+    // Exactly which orders this courier is carrying, in delivery order --
+    // point 1 of the panel rework: a single destination line does not answer
+    // "which orders did this courier take", a numbered manifest does.
+    body += courierManifestHTML(c);
     return `<div class="courier-row${sel}" data-id="${c.id}">
       <div class="top">${dot}<span class="cid">${c.id}</span>
       <span class="st">${COURIER_LABELS[c.state] || c.state}</span></div>
@@ -366,64 +665,77 @@ function renderCourierList(couriers) {
 
 function selectCourier(id) {
   selectedCourier = (selectedCourier === id) ? null : id; // click again to release
-  if (selectedCourier) {
+  if (selectedCourier && MAP) {
     const c = (lastState?.couriers || []).find(x => x.id === selectedCourier);
-    if (c) map.flyTo({ center: [c.loc.lng, c.loc.lat], zoom: 14.5, duration: 800 });
+    if (c) MAP.flyTo(c.loc.lng, c.loc.lat, 14.5);
   }
   if (lastState) render(lastState); // repaint immediately instead of waiting for the next poll
 }
 
 // --- selected courier's route ---------------------------------------------
 //
-// Drawn as two GeoJSON sources so the travelled and remaining halves can carry
-// different styling. The server pre-splits them at the courier's position and
-// both halves share that point, so the line reads as continuous.
-function ensureRouteLayers() {
-  if (map.getSource('route-done')) return true;
-  if (!map.getStyle()) return false; // style not parsed yet, nothing to attach to
-  try {
-    for (const [id, color, width] of [
-      ['route-done', '#6b7688', 3],
-      ['route-left', '#4f8cff', 4],
-    ]) {
-      map.addSource(id, { type: 'geojson', data: emptyLine() });
-      map.addLayer({
-        id: id + '-layer', type: 'line', source: id,
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': color, 'line-width': width, 'line-opacity': 0.9 },
-      });
-    }
-    return true;
-  } catch (e) {
-    return false; // style still settling; the next poll retries
-  }
-}
-
-// Attach as soon as the style is parsed, rather than waiting for a poll to find
-// the map ready. Deliberately NOT gated on map.isStyleLoaded(): that flag stays
-// false whenever the map is not actively compositing frames -- a hidden tab, a
-// background window, an offscreen pane -- and gating on it means the route
-// silently never draws in exactly those cases.
-map.on('load', ensureRouteLayers);
-map.on('styledata', ensureRouteLayers);
-
-function emptyLine() {
-  return { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: {} };
-}
-
-function lineOf(points) {
-  return {
-    type: 'Feature', properties: {},
-    geometry: { type: 'LineString', coordinates: (points || []).map(p => [p.lng, p.lat]) },
-  };
-}
-
+// Drawn as up to three lines:
+//   route-done / route-left -- the CURRENT leg, real road geometry from the
+//     routing provider, pre-split at the courier's position by the server.
+//   route-plan -- everything BEYOND the current leg on a multi-drop tour:
+//     straight lines between the remaining stops' coordinates, not routed
+//     geometry. The courier has not been routed there yet -- computing a real
+//     route for every future stop on every poll would mean an extra routing
+//     call per stop per tick, which a paid backend bills for and a
+//     self-hosted one still spends latency on for a path that will be
+//     recomputed for real once the courier actually gets there. A distinct
+//     colour marks it as a plan, not a measurement.
 function renderRoute(couriers) {
-  if (!ensureRouteLayers()) return;
+  if (!MAP) return;
   const c = couriers.find(x => x.id === selectedCourier);
   const leg = c && c.leg;
-  map.getSource('route-done').setData(leg ? lineOf(leg.travelled) : emptyLine());
-  map.getSource('route-left').setData(leg ? lineOf(leg.remaining) : emptyLine());
+  MAP.setRouteLine('route-done', leg ? leg.travelled : [], '#6b7688', 3);
+  MAP.setRouteLine('route-left', leg ? leg.remaining : [], '#4f8cff', 4);
+
+  let planned = [];
+  if (c && c.tour) {
+    const stops = c.tour.stops;
+    const currentIdx = stops.findIndex(s => s.current);
+    if (currentIdx >= 0) {
+      // Starts at the current stop's own destination, where route-left already
+      // ends, so the plan continues the line rather than overlapping it.
+      planned = stops.slice(currentIdx).map(s => s.dest);
+    }
+  }
+  MAP.setRouteLine('route-plan', planned, '#b06bff', 2);
+}
+
+// renderTourStopOverlay draws every stop of the SELECTED courier's multi-drop
+// tour as a big, unambiguous circle: green once delivered, yellow while still
+// waiting, with the one the courier is en route to right now picked out by an
+// accent ring. Reads straight from courier.tour.stops (destination included),
+// not the general order list, so a stop delivered minutes ago is always drawn
+// even if it has aged out of the dashboard's bounded terminal-orders window --
+// see the CSS comment on .tour-stop-marker for why that matters.
+function renderTourStopOverlay(couriers) {
+  if (!MAP) return;
+  const c = couriers.find(x => x.id === selectedCourier);
+  const stops = (c && c.tour && c.tour.stops && c.tour.stops.length > 1) ? c.tour.stops : [];
+
+  const seen = new Set();
+  stops.forEach((s, i) => {
+    seen.add(s.orderId);
+    let rec = tourStopMarkers.get(s.orderId);
+    if (!rec) {
+      const el = document.createElement('div');
+      rec = { h: MAP.createMarker(s.dest.lng, s.dest.lat, el), el };
+      tourStopMarkers.set(s.orderId, rec);
+    } else {
+      MAP.setMarkerPos(rec.h, s.dest.lng, s.dest.lat);
+    }
+    rec.el.className = 'tour-stop-marker' + (s.done ? ' done' : ' pending') + (s.current ? ' current' : '');
+    rec.el.textContent = String(i + 1);
+    rec.el.style.zIndex = '15'; // sits above the plain order markers at the same spot
+    const status = s.done ? 'Teslim edildi' : (s.current ? 'Şu an bu siparişe gidiliyor' : 'Sırada bekliyor');
+    rec.el.title = `${s.orderId} — ${status} (durak ${i + 1}/${stops.length})`;
+    MAP.setZIndex(rec.h, 15);
+  });
+  for (const [id, rec] of tourStopMarkers) if (!seen.has(id)) { MAP.removeMarker(rec.h); tourStopMarkers.delete(id); }
 }
 
 function renderBranchList(branches, orders) {
@@ -452,24 +764,43 @@ function renderBranchList(branches, orders) {
   }).join('');
 }
 
+// selectedCourierTourStops maps orderId -> {num, current} for the selected
+// courier's multi-drop tour, or an empty map when it has none. Reused by both
+// renderOrders (to number the stop markers) and renderRoute (to draw the
+// planned line beyond the current leg).
+function selectedCourierTourStops() {
+  const map = new Map();
+  const c = (lastState?.couriers || []).find(x => x.id === selectedCourier);
+  if (c && c.tour) {
+    c.tour.stops.forEach((s, i) => map.set(s.orderId, { num: i + 1, current: s.current, done: s.done }));
+  }
+  return map;
+}
+
 function renderOrders(orders) {
+  if (!MAP) return;
+  const stops = selectedCourierTourStops();
   const seen = new Set();
   for (const o of orders) {
     seen.add(o.id);
-    let m = orderMarkers.get(o.id);
+    let rec = orderMarkers.get(o.id);
     const isNew = !seenOrderIds.has(o.id);
     seenOrderIds.add(o.id);
-    if (!m) {
+    if (!rec) {
       const el = document.createElement('div');
       el.className = 'order-marker' + (isNew ? ' fresh' : '');
-      m = new maplibregl.Marker({element: el}).setLngLat([o.dest.lng, o.dest.lat]).addTo(map);
-      orderMarkers.set(o.id, m);
+      rec = { h: MAP.createMarker(o.dest.lng, o.dest.lat, el), el };
+      orderMarkers.set(o.id, rec);
     }
-    const el = m.getElement();
-    el.style.background = ORDER_COLORS[o.status] || '#fff';
-    el.title = `${o.id} — ${ORDER_LABELS[o.status] || o.status}\n${o.lines.length} kalem`;
+    rec.el.style.background = ORDER_COLORS[o.status] || '#fff';
+    const stop = stops.get(o.id);
+    rec.el.classList.toggle('tour-stop', !!stop);
+    rec.el.classList.toggle('tour-current', !!(stop && stop.current));
+    rec.el.textContent = stop ? String(stop.num) : '';
+    const stopNote = stop ? `\nTurda durak ${stop.num}/${stops.size}${stop.current ? ' (şu an buraya gidiyor)' : ''}` : '';
+    rec.el.title = `${o.id} — ${ORDER_LABELS[o.status] || o.status}\n${o.lines.length} kalem${stopNote}`;
   }
-  for (const [id, m] of orderMarkers) if (!seen.has(id)) { m.remove(); orderMarkers.delete(id); }
+  for (const [id, rec] of orderMarkers) if (!seen.has(id)) { MAP.removeMarker(rec.h); orderMarkers.delete(id); }
 }
 
 function kpiClass(v, goodMin, warnMin) {
@@ -493,19 +824,68 @@ function renderKPIs(kpi) {
   `;
 }
 
+// renderFeed turns each Decision into a structured, Turkish-labelled card
+// instead of a raw English sentence: who was chosen and for which branch,
+// the projected arrival and how much SLA slack it leaves, and the top cost
+// terms that actually drove the choice. The engine's own English explanation
+// (Explain() in internal/optimizer/explain.go, already tested against exact
+// wording) is kept underneath a <details> toggle -- translated for the
+// headline facts, not thrown away, since it says things this summary card
+// deliberately doesn't (why the runner-up lost, the full elimination
+// histogram for orders with no feasible option at all).
 function renderFeed(decisions) {
-  document.getElementById('feed').innerHTML = decisions.map(d => `
-    <div class="feed-item">
-      <span class="id">${d.orderId}</span><span class="time">${new Date(d.decidedAt).toLocaleTimeString('tr-TR')}</span><br>
-      ${escapeHtml(d.summary)}
-    </div>
-  `).join('') || '<div class="feed-item">Henüz karar yok.</div>';
+  document.getElementById('feed').innerHTML = decisions.map(feedItemHTML).join('')
+    || '<div class="feed-item">Henüz karar yok.</div>';
+}
+
+function feedItemHTML(d) {
+  const time = new Date(d.decidedAt).toLocaleTimeString('tr-TR');
+  const chosen = d.chosen;
+  let verdict, meta = '', terms = '';
+
+  if (chosen) {
+    const slackMin = Math.round(chosen.promiseSlack / 6e10); // Go duration -> ns; 6e10ns = 1min
+    const late = slackMin < 0;
+    const etaStr = new Date(chosen.eta).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'});
+    verdict = `<span class="fv-icon ok">✓</span>${chosen.courierId} → ${escapeHtml(chosen.branchName)}`;
+    meta = `Tahmini varış <b>${etaStr}</b> · ` + (late
+      ? `<span style="color:var(--bad)">sözden ${Math.abs(slackMin)} dk GEÇ</span>`
+      : `sözden ${slackMin} dk önce`);
+
+    const topTerms = (chosen.terms || [])
+      .filter(t => t.contribution)
+      .sort((a, b) => b.contribution - a.contribution)
+      .slice(0, 3);
+    if (topTerms.length) {
+      terms = '<div class="feed-terms">' + topTerms.map(t =>
+        `<span class="term">${TERM_LABELS[t.name] || t.name} <b>${Math.round(t.contribution)}</b></span>`
+      ).join('') + '</div>';
+    }
+  } else {
+    verdict = `<span class="fv-icon wait">⏳</span>Beklemede`;
+  }
+
+  return `<div class="feed-item">
+    <div class="feed-head"><span class="id">${d.orderId}</span><span class="time">${time}</span></div>
+    <div class="feed-verdict">${verdict}</div>
+    ${meta ? `<div class="meta">${meta}</div>` : ''}
+    ${terms}
+    <details class="feed-raw"><summary>Ham açıklama (İngilizce, motorun kendi çıktısı)</summary><span class="raw-text">${escapeHtml(d.summary)}</span></details>
+  </div>`;
 }
 
 function renderCaveat(prov) {
   const parts = [];
   if (prov.placeholderBranches && prov.placeholderBranches.length) parts.push(`${prov.placeholderBranches.length} şube konumu placeholder`);
-  if (prov.trafficModel) parts.push('trafik verisi ölçüm değil, parametrik model');
+  if (prov.trafficModel) {
+    // trafficModel already carries the correct per-provider phrasing from the
+    // backend (analytic/osrm/google each say something different and true);
+    // trafficMeasured picks which framing applies instead of always claiming
+    // "parametric model", which would misdescribe a real Google live-traffic run.
+    parts.push(prov.trafficMeasured
+      ? `trafik: ${prov.trafficModel}`
+      : `trafik verisi ölçüm değil: ${prov.trafficModel}`);
+  }
   if (prov.syntheticDemand) parts.push('sipariş akışı ve müşteri konumları sentetik');
   if (prov.syntheticStock) parts.push('stok verisi ERP değil, sentetik');
   document.getElementById('caveat').innerHTML = '<b>Bu ekrandaki sayılar ölçüm değildir:</b> ' + parts.join(' · ') + '.';
@@ -526,13 +906,17 @@ function render(state) {
   document.getElementById('clock').innerHTML = `<b>${new Date(state.now).toLocaleString('tr-TR')}</b> · ${state.speed}x · ${state.policy}`;
   syncSpeedButtons(state.speed);
   if (!policySynced) {
-    document.getElementById('policySelect').value = state.policy.startsWith('batched') ? 'batched' : state.policy;
+    // Batched/Bundled both report their window in Name(), e.g. "bundled(1m30s)".
+    const base = state.policy.startsWith('batched') ? 'batched'
+      : state.policy.startsWith('bundled') ? 'bundled' : state.policy;
+    document.getElementById('policySelect').value = base;
     policySynced = true;
   }
   renderBranches(state.branches);
   renderCouriers(state.couriers);
   renderOrders(state.orders);
   renderRoute(state.couriers);
+  renderTourStopOverlay(state.couriers);
   renderCourierList(state.couriers);
   renderBranchList(state.branches, state.orders);
   renderKPIs(state.kpi);
@@ -556,8 +940,7 @@ function showToast(msg) {
   setTimeout(() => t.classList.remove('show'), 1800);
 }
 
-map.on('click', async (e) => {
-  const { lng, lat } = e.lngLat;
+async function handleMapClick({ lat, lng }) {
   showToast('Sipariş oluşturuluyor…');
   try {
     const r = await fetch('/api/orders', {
@@ -568,7 +951,7 @@ map.on('click', async (e) => {
     showToast('Yeni sipariş oluşturuldu.');
     poll();
   } catch (err) { showToast('Sipariş oluşturulamadı.'); }
-});
+}
 
 document.getElementById('playPauseBtn').onclick = async () => {
   await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -586,13 +969,45 @@ document.getElementById('restartBtn').onclick = async () => {
   const couriers = parseInt(document.getElementById('courierInput').value, 10) || 12;
   seenOrderIds.clear();
   selectedCourier = null;
-  for (const [,m] of orderMarkers) m.remove(); orderMarkers.clear();
-  for (const [,m] of courierMarkers) m.remove(); courierMarkers.clear();
+  if (MAP) {
+    for (const [,rec] of orderMarkers) MAP.removeMarker(rec.h); orderMarkers.clear();
+    for (const [,rec] of courierMarkers) MAP.removeMarker(rec.h); courierMarkers.clear();
+    for (const [,rec] of tourStopMarkers) MAP.removeMarker(rec.h); tourStopMarkers.clear();
+  }
   showToast('Simülasyon yeniden başlatılıyor…');
   await fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({policy, couriers})});
   poll();
 };
+
+// --- collapsible panel -------------------------------------------------
+//
+// The toggle tab lives at the panel's own left edge (see .panel-toggle) and
+// stays there through the slide: it is a child of #panel, so translating the
+// panel carries the tab along with it, which is what keeps it clickable in
+// both states instead of disappearing off-screen with the rest of the panel.
+// State persists across reloads (a collapsed panel that reopens on every poll
+// or page refresh would not stay collapsed, defeating the point).
+const PANEL_COLLAPSE_KEY = 'ozdilek-panel-collapsed';
+const panelEl = document.getElementById('panel');
+if (localStorage.getItem(PANEL_COLLAPSE_KEY) === '1') panelEl.classList.add('collapsed');
+document.getElementById('panelToggle').onclick = () => {
+  const collapsed = panelEl.classList.toggle('collapsed');
+  localStorage.setItem(PANEL_COLLAPSE_KEY, collapsed ? '1' : '0');
+};
+
+// --- inline "what does this mean" explainers ----------------------------
+//
+// Point 2 (Son Kararlar) and point 3 (traffic) of the panel rework: both are
+// genuinely unclear on first look, so each gets a small (?) toggle right next
+// to its section title rather than a permanently-open wall of text crowding
+// the panel.
+function wireInfoToggle(btnId, boxId) {
+  const btn = document.getElementById(btnId), box = document.getElementById(boxId);
+  btn.onclick = () => box.classList.toggle('open');
+}
+wireInfoToggle('feedInfoBtn', 'feedInfoBox');
+wireInfoToggle('trafficInfoBtn', 'trafficInfoBox');
 </script>
 </body>
 </html>

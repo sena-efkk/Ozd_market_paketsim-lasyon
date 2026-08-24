@@ -32,6 +32,16 @@ import (
 // off-shift, which would otherwise permanently bench it mid-demo.
 const liveShiftHours = 24 * 7
 
+// googleMapsJSKeyEnv is a Maps JavaScript API key, deliberately a DIFFERENT
+// env var from routing.GoogleAPIKeyEnv. That one (GOOGLE_MAPS_API_KEY) is a
+// server-side Routes API key that must never leave the Go process. This one is
+// handed to the browser on purpose: a Maps JavaScript API key is designed to
+// be embedded in client-side code, and Google's own security model for it is
+// an HTTP-referrer restriction set in Cloud Console, not secrecy. Using one
+// key for both would force a single "application restrictions" setting that
+// cannot correctly satisfy both use cases at once -- keep them separate.
+const googleMapsJSKeyEnv = "GOOGLE_MAPS_JS_KEY"
+
 // frameInterval is how often the ticking goroutine wakes up. Sim-seconds per
 // frame are accumulated fractionally so any speed value (including 1x) advances
 // the clock at the right average rate without drift.
@@ -65,6 +75,7 @@ func main() {
 	go srv.loop()
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/config", srv.handleConfig)
 	mux.HandleFunc("GET /api/state", srv.handleState)
 	mux.HandleFunc("POST /api/orders", srv.handleInjectOrder)
 	mux.HandleFunc("POST /api/control", srv.handleControl)
@@ -203,11 +214,34 @@ type branchView struct {
 	Utilisation float64 `json:"utilisation"`
 }
 
+// stopView is one delivery on a multi-drop tour, from the dashboard's
+// perspective: just enough to number it and colour it by state.
+type stopView struct {
+	OrderID string       `json:"orderId"`
+	Dest    domain.Point `json:"dest"`
+	Done    bool         `json:"done"`    // already delivered
+	Current bool         `json:"current"` // the stop the courier is heading to right now
+}
+
+// tourView is a courier's full multi-drop manifest, in delivery order.
+type tourView struct {
+	ID    string     `json:"id"`
+	Stops []stopView `json:"stops"`
+}
+
 // courierView is a courier plus its live route, so the dashboard can draw the
 // path and a progress readout from a single poll instead of a request per courier.
 type courierView struct {
 	*domain.Courier
 	Leg *sim.LegProgress `json:"leg,omitempty"` // nil when idle, picking, or off shift
+
+	// Tour is the full manifest of a multi-drop trip, nil for everything else --
+	// idle, a single-order dispatch, or a tour with only one stop (Bundled
+	// dispatches those too, and they draw exactly like Greedy/Batched already
+	// do, so there is nothing extra worth sending). Leg above still carries the
+	// CURRENT stop's real route geometry; Tour adds the stops around it that
+	// Leg alone cannot show.
+	Tour *tourView `json:"tour,omitempty"`
 }
 
 type statePayload struct {
@@ -267,9 +301,36 @@ func courierViews(sc *sim.Scenario, now time.Time) []courierView {
 		if lp, ok := sc.Runner.CourierLeg(c.ID, now); ok {
 			cv.Leg = &lp
 		}
+		cv.Tour = tourViewFor(sc, c)
 		out = append(out, cv)
 	}
 	return out
+}
+
+// tourViewFor resolves a courier's tour into destinations the dashboard can
+// draw, or nil if there is nothing beyond what Leg already shows.
+func tourViewFor(sc *sim.Scenario, c *domain.Courier) *tourView {
+	if c.TourID == "" {
+		return nil
+	}
+	t, ok := sc.World.Tour(c.TourID)
+	if !ok || t.Len() <= 1 {
+		return nil
+	}
+	tv := &tourView{ID: t.ID}
+	for i, id := range t.OrderIDs {
+		o, ok := sc.World.Order(id)
+		if !ok {
+			continue // delivered orders age out of boundedOrders eventually, not out of World
+		}
+		tv.Stops = append(tv.Stops, stopView{
+			OrderID: id,
+			Dest:    o.Dest,
+			Done:    i < t.Stop,
+			Current: i == t.Stop,
+		})
+	}
+	return tv
 }
 
 // boundedOrders keeps every order still in flight and the most recent finished
@@ -298,6 +359,16 @@ func boundedOrders(all []*domain.Order) []*domain.Order {
 
 func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildState())
+}
+
+type configPayload struct {
+	// GoogleMapsJSKey is empty when GOOGLE_MAPS_JS_KEY is not set, which is the
+	// default: the frontend falls back to OpenFreeMap/MapLibre, no key needed.
+	GoogleMapsJSKey string `json:"googleMapsJsKey"`
+}
+
+func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, configPayload{GoogleMapsJSKey: os.Getenv(googleMapsJSKeyEnv)})
 }
 
 type injectOrderRequest struct {
