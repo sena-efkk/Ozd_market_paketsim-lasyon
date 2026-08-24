@@ -49,7 +49,8 @@ func main() {
 	dataDir := flag.String("data", "data", "seed data directory")
 	logLevel := flag.String("log", "info", "log level: debug|info|warn|error")
 	logFormat := flag.String("logformat", "text", "log format: text|json")
-	route := flag.String("route", "analytic", "routing backend: analytic (default, no network) or osrm")
+	route := flag.String("route", "analytic", "routing backend: analytic (default, no network), osrm, or google (needs GOOGLE_MAPS_API_KEY env var -- never pass a key on the command line, "+
+		"it ends up in shell history and process listings)")
 	osrmURL := flag.String("osrm-url", "http://localhost:5000", "osrm-routed base URL, used when -route=osrm")
 	flag.Parse()
 

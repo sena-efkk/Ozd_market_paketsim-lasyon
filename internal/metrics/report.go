@@ -22,8 +22,14 @@ import (
 // a hand-tuned traffic model over approximate coordinates is not the same claim
 // as a measured one, and the report must never let the two be confused.
 type Provenance struct {
-	RouteProvider       string   `json:"routeProvider"`
-	TrafficModel        string   `json:"trafficModel"`
+	RouteProvider string `json:"routeProvider"`
+	TrafficModel  string `json:"trafficModel"`
+	// TrafficMeasured is false for a hand-tuned/parametric model (analytic,
+	// OSRM -- neither carries real congestion data) and true for a live traffic
+	// API (Google). Warnings() phrases the caveat differently for each: a
+	// parametric model gets "not from a traffic API", which would be
+	// self-contradictory to say about a genuine traffic API's own output.
+	TrafficMeasured     bool     `json:"trafficMeasured"`
 	PlaceholderBranches []string `json:"placeholderBranches,omitempty"`
 	SyntheticDemand     bool     `json:"syntheticDemand"`
 	SyntheticStock      bool     `json:"syntheticStock"`
@@ -36,7 +42,15 @@ func (p Provenance) Warnings() []string {
 		w = append(w, fmt.Sprintf("%d branch location(s) are placeholder coordinates (%s)",
 			len(p.PlaceholderBranches), strings.Join(p.PlaceholderBranches, ", ")))
 	}
-	if p.TrafficModel != "" {
+	switch {
+	case p.TrafficModel != "" && p.TrafficMeasured:
+		// A real API's own caveat is different in kind: not "this is a guess",
+		// but "this reflects Google's predictive model for departures beyond the
+		// near term, not literal live GPS congestion" -- still not to be quoted
+		// as ground truth, for a different reason.
+		w = append(w, "travel times use "+p.TrafficModel+
+			" -- live for near-term departures, predictive/historical-pattern-based further out")
+	case p.TrafficModel != "":
 		w = append(w, "travel times come from "+p.TrafficModel+", not from a traffic API")
 	}
 	if p.SyntheticDemand {

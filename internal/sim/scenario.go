@@ -145,12 +145,34 @@ func NewScenario(cfg Config) (*Scenario, error) {
 		Engine: eng, Policy: pol, Cache: cache, Seed: sd,
 		Prov: metrics.Provenance{
 			RouteProvider:       cache.Name(),
-			TrafficModel:        "a hand-tuned time-of-day multiplier table",
+			TrafficModel:        trafficModelLabel(cfg.RouteProvider),
+			TrafficMeasured:     cfg.RouteProvider == "google",
 			PlaceholderBranches: sd.PlaceholderBranches,
 			SyntheticDemand:     true,
 			SyntheticStock:      true,
 		},
 	}, nil
+}
+
+// trafficModelLabel describes where a scenario's travel-time congestion figure
+// actually comes from, which differs by backend even though distance/geometry
+// does not:
+//   - analytic: distance is a haversine*detour guess, and so is the traffic
+//     multiplier applied to it.
+//   - osrm: distance and geometry are real (a real road network), but OSRM
+//     carries no congestion data of its own, so the SAME hand-tuned multiplier
+//     table is still what prices traffic.
+//   - google: distance is real, and so is the traffic figure -- Google's own
+//     measured/predicted congestion ratio for that route and time.
+func trafficModelLabel(routeProvider string) string {
+	switch routeProvider {
+	case "google":
+		return "Google's live/predictive traffic ratio (duration vs. staticDuration)"
+	case "osrm":
+		return "a hand-tuned time-of-day multiplier table (OSRM supplies real road distance/geometry, not live traffic)"
+	default:
+		return "a hand-tuned time-of-day multiplier table"
+	}
 }
 
 // newRouteProvider builds the routing backend named by cfg.RouteProvider.
@@ -164,9 +186,22 @@ func newRouteProvider(cfg Config) (routing.Provider, error) {
 		if cfg.OSRMBaseURL == "" {
 			return nil, fmt.Errorf("scenario: -route osrm needs an OSRM base URL")
 		}
-		return routing.NewOSRM(cfg.OSRMBaseURL), nil
+		o := routing.NewOSRM(cfg.OSRMBaseURL)
+		o.SpeedKmh = cfg.CourierKmh
+		return o, nil
+	case "google":
+		// The key comes only from the environment (routing.GoogleAPIKeyEnv), never
+		// from a Config field -- a struct field would invite someone to set it
+		// from a flag or a seed file, either of which is one commit away from
+		// leaking it. See internal/routing/google.go for the full reasoning.
+		g, err := routing.NewGoogle()
+		if err != nil {
+			return nil, fmt.Errorf("scenario: %w", err)
+		}
+		g.SpeedKmh = cfg.CourierKmh
+		return g, nil
 	default:
-		return nil, fmt.Errorf("scenario: unknown route provider %q (want analytic or osrm)", cfg.RouteProvider)
+		return nil, fmt.Errorf("scenario: unknown route provider %q (want analytic, osrm, or google)", cfg.RouteProvider)
 	}
 }
 

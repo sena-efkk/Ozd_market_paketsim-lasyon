@@ -5,3 +5,10 @@
 /web/dist/
 *.json.local
 osrm-data/
+
+# Secrets: API keys must only ever be passed as environment variables, never
+# committed. This repo is public -- a key in a tracked file is a key in the
+# world within seconds of push.
+.env
+.env.*
+*.key
