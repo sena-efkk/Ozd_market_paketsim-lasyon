@@ -11,6 +11,7 @@ const (
 	CourierToBranch                       // riding to the pickup branch
 	CourierAtBranch                       // waiting for picking to finish
 	CourierToCustomer                     // carrying the order
+	CourierAtCustomer                     // handing the basket over
 	CourierReturning                      // heading back to a base
 	CourierOffShift
 )
@@ -20,6 +21,7 @@ var courierStateNames = map[CourierState]string{
 	CourierToBranch:   "to_branch",
 	CourierAtBranch:   "at_branch",
 	CourierToCustomer: "to_customer",
+	CourierAtCustomer: "at_customer",
 	CourierReturning:  "returning",
 	CourierOffShift:   "off_shift",
 }
@@ -36,6 +38,12 @@ func (s CourierState) MarshalJSON() ([]byte, error) {
 }
 
 // Available reports whether the courier can take a new assignment.
+//
+// This is also what makes a multi-drop Tour sealed (see domain.Tour): a courier
+// part-way through a tour is in CourierToBranch, CourierAtBranch or
+// CourierToCustomer, none of which are available, so no policy can hand it
+// another order until the whole tour is finished. Widening this set would
+// silently re-introduce dynamic insertion.
 func (s CourierState) Available() bool { return s == CourierIdle || s == CourierReturning }
 
 // Courier is a delivery rider.
@@ -50,7 +58,19 @@ type Courier struct {
 	HomeBranchID string `json:"homeBranchId"`
 
 	// AssignmentID is the order currently held, empty when free.
+	//
+	// On a multi-drop tour this is the order at the tour's CURRENT stop, updated
+	// as the tour advances -- not the whole manifest. Keeping its meaning
+	// narrow is what lets the existing single-order machinery (the runner's
+	// leg handling, the dashboard's per-courier readout, the assignment lookup
+	// in metrics) work unchanged whether a tour has one stop or three.
 	AssignmentID string `json:"assignmentId,omitempty"`
+
+	// TourID is the multi-drop trip this courier is running, empty when free or
+	// on no tour. The Tour itself lives in the World, addressed by this id, for
+	// the same ownership reason Assignment does: one writer, one mutex, and a
+	// dashboard payload that carries ids rather than duplicated baskets.
+	TourID string `json:"tourId,omitempty"`
 
 	// SpeedKmh is the free-flow riding speed before traffic multipliers.
 	SpeedKmh float64 `json:"speedKmh"`

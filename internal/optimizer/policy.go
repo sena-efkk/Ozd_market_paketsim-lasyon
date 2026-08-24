@@ -13,6 +13,14 @@ type Dispatcher interface {
 	Branches() []BranchState
 	AvailableCouriers(now time.Time) []*domain.Courier
 	Commit(a domain.Assignment, pickDur time.Duration, now time.Time) error
+
+	// CommitTour binds a whole multi-drop tour atomically, with ONE picking
+	// reservation for the merged basket. It is separate from Commit rather than a
+	// generalisation of it so the single-order path stays byte-identical: Greedy
+	// and Batched must keep producing exactly the numbers already measured and
+	// published, and a shared code path would put that at risk for no gain.
+	CommitTour(t *domain.Tour, as []domain.Assignment, pickDur time.Duration, now time.Time) error
+
 	RecordDecision(d domain.Decision)
 }
 

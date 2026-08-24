@@ -39,6 +39,7 @@ type World struct {
 	orders      map[string]*domain.Order
 	orderIDs    []string // insertion order
 	assignments map[string]*domain.Assignment
+	tours       map[string]*domain.Tour
 	decisions   map[string]*domain.Decision
 	decisionIDs []string
 }
@@ -52,6 +53,7 @@ func NewWorld(s *store.Seed) *World {
 		couriers:    make(map[string]*domain.Courier),
 		orders:      make(map[string]*domain.Order),
 		assignments: make(map[string]*domain.Assignment),
+		tours:       make(map[string]*domain.Tour),
 		decisions:   make(map[string]*domain.Decision),
 	}
 	for _, b := range s.Branches {
@@ -261,6 +263,124 @@ func (w *World) Commit(a domain.Assignment, pickDur time.Duration, now time.Time
 		"waitedSinceOrderSec", int(now.Sub(o.PlacedAt).Seconds()),
 	)
 	return nil
+}
+
+// CommitTour binds a whole multi-drop tour: every order in it, one courier, and
+// ONE picking reservation for the merged basket.
+//
+// The single reservation is the point. A tour is one trip to one branch, so the
+// picker walks the floor once; reserving k times would charge the branch k
+// queue slots for one pick and make bundling look like it congests the store it
+// actually relieves. Every assignment in the tour therefore shares the same
+// PickingDoneAt, which is also what keeps the queue-wait figure in metrics.Build
+// correct without special-casing tours.
+//
+// It is all-or-nothing. The whole tour is validated before anything is mutated,
+// because a half-committed tour would leave orders assigned to a courier that
+// never received the rest of them -- undeliverable, and invisible to every
+// consistency check in the system.
+func (w *World) CommitTour(t *domain.Tour, as []domain.Assignment, pickDur time.Duration, now time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if t == nil || t.Len() == 0 {
+		return fmt.Errorf("commitTour: empty tour")
+	}
+	if len(as) != t.Len() {
+		return fmt.Errorf("commitTour: tour %s has %d stops but %d assignments", t.ID, t.Len(), len(as))
+	}
+	if _, exists := w.tours[t.ID]; exists {
+		return fmt.Errorf("commitTour: duplicate tour id %q", t.ID)
+	}
+
+	c, ok := w.couriers[t.CourierID]
+	if !ok {
+		return fmt.Errorf("commitTour: unknown courier %q", t.CourierID)
+	}
+	if !c.State.Available() {
+		return fmt.Errorf("commitTour: courier %s is %s", c.ID, c.State)
+	}
+	q, ok := w.queues[t.BranchID]
+	if !ok {
+		return fmt.Errorf("commitTour: unknown branch %q", t.BranchID)
+	}
+
+	// --- validate everything before mutating anything ------------------------
+	orders := make([]*domain.Order, 0, len(as))
+	for i, a := range as {
+		if a.OrderID != t.OrderIDs[i] {
+			return fmt.Errorf("commitTour: assignment %d is for %s, tour stop %d is %s",
+				i, a.OrderID, i, t.OrderIDs[i])
+		}
+		if a.CourierID != t.CourierID {
+			return fmt.Errorf("commitTour: assignment for %s names courier %s, tour is %s",
+				a.OrderID, a.CourierID, t.CourierID)
+		}
+		if a.BranchID != t.BranchID {
+			return fmt.Errorf("commitTour: assignment for %s names branch %s, tour is %s",
+				a.OrderID, a.BranchID, t.BranchID)
+		}
+		o, ok := w.orders[a.OrderID]
+		if !ok {
+			return fmt.Errorf("commitTour: unknown order %q", a.OrderID)
+		}
+		if o.Status != domain.OrderPending {
+			return fmt.Errorf("commitTour: order %s is %s, not pending", o.ID, o.Status)
+		}
+		orders = append(orders, o)
+	}
+
+	// --- commit --------------------------------------------------------------
+	pickingDoneAt := q.Reserve(now, pickDur)
+
+	for i, a := range as {
+		a.TourID = t.ID
+		a.StopIndex = i
+		a.PickingDoneAt = pickingDoneAt
+		a.PickDuration = pickDur
+
+		o := orders[i]
+		o.Status = domain.OrderAssigned
+		o.AssignedAt = now
+		o.BranchID = a.BranchID
+		o.CourierID = a.CourierID
+
+		cp := a
+		w.assignments[a.OrderID] = &cp
+	}
+
+	cp := *t
+	w.tours[t.ID] = &cp
+
+	c.State = domain.CourierToBranch
+	c.TourID = t.ID
+	// The courier heads for the first stop. AssignmentID stays "the order at the
+	// current stop", which is what lets the existing single-order leg handling,
+	// dashboard readout and assignment lookup work unchanged on a tour.
+	c.AssignmentID = t.OrderIDs[0]
+
+	w.log.Info("tour assigned",
+		obs.KeyEvent, obs.EventTourAssigned,
+		"tourId", t.ID,
+		obs.KeyBranchID, t.BranchID,
+		obs.KeyCourierID, t.CourierID,
+		obs.KeyPolicy, as[0].Policy,
+		obs.SimTime(now),
+		"stops", t.Len(),
+		"orderIds", t.OrderIDs,
+		"pickDurationSec", int(pickDur.Seconds()),
+		"queueWaitSec", int(pickingDoneAt.Sub(now).Seconds()-pickDur.Seconds()),
+		"projectedEta", as[len(as)-1].ProjectedETA.Format("15:04:05"),
+	)
+	return nil
+}
+
+// Tour returns a committed tour by id.
+func (w *World) Tour(id string) (*domain.Tour, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	t, ok := w.tours[id]
+	return t, ok
 }
 
 func (w *World) Assignment(orderID string) (*domain.Assignment, bool) {

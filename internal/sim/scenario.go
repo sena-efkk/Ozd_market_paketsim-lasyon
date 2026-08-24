@@ -36,6 +36,11 @@ type Config struct {
 	// feasible and therefore every measured number.
 	ColdChain optimizer.ColdChainLimits
 
+	// Tours bounds multi-drop bundling. Only the "bundled" policy reads it; the
+	// zero value disables bundling, so Greedy and Batched are unaffected by it
+	// existing at all.
+	Tours optimizer.TourLimits
+
 	// RouteProvider selects the routing backend: "analytic" (default, no network)
 	// or "osrm" (real road geometry from a self-hosted osrm-routed). Changing it
 	// changes every distance and duration in the system, so it defaults to the
@@ -127,8 +132,23 @@ func NewScenario(cfg Config) (*Scenario, error) {
 			b.Window = cfg.BatchWindow
 		}
 		pol = b
+	case "bundled":
+		// Bundling has to be ON for this policy or it silently degenerates into
+		// Batched-with-extra-steps. Limits come from the config when set, so a
+		// sweep can vary stop count and handover, and from the measured defaults
+		// otherwise.
+		if !cfg.Tours.Enabled() {
+			eng.Tours = optimizer.DefaultTourLimits()
+		} else {
+			eng.Tours = cfg.Tours
+		}
+		b := optimizer.NewBundled()
+		if cfg.BatchWindow > 0 {
+			b.Window = cfg.BatchWindow
+		}
+		pol = b
 	default:
-		return nil, fmt.Errorf("scenario: unknown policy %q (want greedy or batched)", cfg.Policy)
+		return nil, fmt.Errorf("scenario: unknown policy %q (want greedy, batched or bundled)", cfg.Policy)
 	}
 
 	clock := NewVirtual(cfg.Start, cfg.Tick)

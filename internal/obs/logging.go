@@ -32,9 +32,23 @@ const (
 	EventOrderDropped   = "order.dropped"
 	EventOrderHeld      = "order.held"
 
+	// EventTourAssigned fires once per multi-drop tour, alongside the per-order
+	// events. A tour is the unit a courier actually executes, so "why did this
+	// courier ride 14km" is only answerable from a record of the whole tour --
+	// three separate order.assigned lines do not say they were one trip.
+	EventTourAssigned  = "tour.assigned"
+	EventTourCompleted = "tour.completed"
+
 	EventHTTPRequest = "http.request"
 	EventServerStart = "server.start"
 	EventScenario    = "scenario.reset"
+
+	// EventRouteFallback fires when the configured routing backend fails for one
+	// leg and the courier is given a straight-line hop instead, so it is not
+	// stranded mid-run. Without this event that fallback is silent: the map keeps
+	// rendering, just with a straight line, and nothing else distinguishes it from
+	// the analytic backend actually being selected.
+	EventRouteFallback = "route.fallback"
 )
 
 // Attribute keys, same reasoning as the event names. OrderID is the correlation

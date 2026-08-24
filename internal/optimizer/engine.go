@@ -29,6 +29,11 @@ type Engine struct {
 	// ColdChain caps the delivery leg for temperature-sensitive baskets. Zero
 	// (the default) leaves it unconstrained.
 	ColdChain ColdChainLimits
+
+	// Tours bounds multi-drop bundling and prices the doorstep. The zero value
+	// disables bundling, which is what keeps ScoreTour's one-order case
+	// identical to Score's.
+	Tours TourLimits
 }
 
 func New(routes routing.Provider, stock inventory.Provider) *Engine {

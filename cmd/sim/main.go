@@ -10,6 +10,7 @@
 //	go run ./cmd/sim -compare greedy.json,batched.json
 //
 //	go run ./cmd/sim -ab            # run both and compare in one shot
+//	go run ./cmd/sim -sweep 6,12,24 -policies greedy,batched,bundled -promise-sweep 45m,90m
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +36,7 @@ func main() {
 
 	var (
 		seed      = flag.Int64("seed", def.Seed, "random seed; fixes the entire order stream")
-		policy    = flag.String("policy", def.Policy, "dispatch policy: greedy or batched")
+		policy    = flag.String("policy", def.Policy, "dispatch policy: greedy, batched or bundled")
 		hours     = flag.Float64("hours", def.Hours, "simulated hours to run")
 		startHour = flag.Int("start", def.Start.Hour(), "hour of day to start (0-23)")
 		couriers  = flag.Int("couriers", def.Couriers, "fleet size")
@@ -56,6 +58,17 @@ func main() {
 		logLevel = flag.String("log", "off", "order lifecycle logging: off|info|debug. "+
 			"Off by default -- a measurement run must not be slowed or altered by logging, "+
 			"and a sweep would emit thousands of lines per fleet size.")
+		tourStops = flag.Int("stops", 0, "max deliveries per courier trip, for -policy bundled "+
+			"(0 = use the measured default of 3)")
+		tourHandover = flag.Duration("handover", -1, "doorstep time per delivery, for -policy bundled "+
+			"(negative = use the measured default of 2m). Setting it to 0 makes bundling look free "+
+			"and will overstate its benefit.")
+		sweepPolicies = flag.String("policies", "", "comma-separated policies for -sweep, e.g. greedy,batched,bundled. "+
+			"Default (empty) keeps the original two-policy greedy-vs-batched sweep byte-for-byte -- "+
+			"this is the regression anchor quoted in the README, and must not change shape by default.")
+		sweepPromises = flag.String("promise-sweep", "", "comma-separated SLA promises to run -sweep at, e.g. 45m,90m. "+
+			"Default (empty) runs -sweep once at -promise. Bundling's verdict against batched flips sign "+
+			"depending on this -- see README, \"verdict SLA'ya bağlı\".")
 	)
 	flag.Parse()
 
@@ -84,9 +97,10 @@ func main() {
 	cfg.ColdChain = optimizer.ColdChainLimits{Chilled: *coldChil, Frozen: *coldFroz}
 	cfg.RouteProvider = *route
 	cfg.OSRMBaseURL = *osrmURL
+	cfg.Tours = tourLimits(*tourStops, *tourHandover)
 
 	if *sweep != "" {
-		if err := runSweep(cfg, *sweep, *out); err != nil {
+		if err := runSweep(cfg, *sweep, *out, *sweepPolicies, *sweepPromises); err != nil {
 			fail(err)
 		}
 		return
@@ -110,6 +124,9 @@ func main() {
 	if b, ok := sc.Policy.(*optimizer.Batched); ok {
 		rounds, deferred := b.Stats()
 		fmt.Printf("batch rounds      %d (%d orders deferred by the size cap)\n", rounds, deferred)
+	}
+	if b, ok := sc.Policy.(*optimizer.Bundled); ok {
+		printBundledStats(b, rep)
 	}
 	if *verbose {
 		printDecisions(sc, 5)
@@ -135,6 +152,42 @@ func lifecycleLogger(level string) (*slog.Logger, error) {
 		return obs.New(obs.Options{Level: slog.LevelDebug, Out: os.Stderr}), nil
 	}
 	return nil, fmt.Errorf("-log: unknown level %q (want off, info or debug)", level)
+}
+
+// printBundledStats reports what bundling actually did, and every cap that
+// bounded it. A run that quietly truncated its candidate set must not read as
+// one that considered everything, so the caps are printed even at zero.
+func printBundledStats(b *optimizer.Bundled, rep metrics.Report) {
+	rounds, tours, tourOrders, bundledOrders, deferredByCap, seedCapped, conflicts := b.Stats()
+	fmt.Printf("bundling          %d rounds, %d tours dispatched carrying %d orders\n",
+		rounds, tours, tourOrders)
+	if tours > 0 {
+		fmt.Printf("                  %.2f orders per tour; %d of them (%.0f%%) rode a multi-stop tour\n",
+			float64(tourOrders)/float64(tours), bundledOrders, pct(bundledOrders, tourOrders))
+	}
+	fmt.Printf("                  caps hit: %d deferred by batch size, %d never seeded, %d bundles dropped by overlap\n",
+		deferredByCap, seedCapped, conflicts)
+}
+
+func pct(a, b int) float64 {
+	if b == 0 {
+		return 0
+	}
+	return float64(a) / float64(b) * 100
+}
+
+// tourLimits builds the bundling limits from the flags, falling back to the
+// measured defaults per field rather than all-or-nothing, so -stops 4 keeps the
+// default handover instead of silently zeroing it.
+func tourLimits(stops int, handover time.Duration) optimizer.TourLimits {
+	t := optimizer.DefaultTourLimits()
+	if stops > 0 {
+		t.MaxStops = stops
+	}
+	if handover >= 0 {
+		t.Handover = handover
+	}
+	return t
 }
 
 func runOne(cfg sim.Config) (metrics.Report, *sim.Scenario, error) {
@@ -177,15 +230,57 @@ func runAB(cfg sim.Config, verbose bool) error {
 	return nil
 }
 
-// runSweep measures both policies at several fleet sizes. One command, because
-// the crossover is the actual finding and a finding that takes eight manual
-// invocations to reproduce will not be reproduced.
-func runSweep(cfg sim.Config, spec, out string) error {
+// runSweep measures policies at several fleet sizes, and optionally at several
+// SLA promises. One command, because the crossover (and, with -promise-sweep,
+// the SLA-dependence) is the actual finding, and a finding that takes eight
+// manual invocations to reproduce will not be reproduced.
+//
+// -policies and -promise-sweep are both opt-in and both default to the exact
+// original behaviour: empty -policies keeps the two-policy greedy/batched
+// metrics.Sweep untouched (the regression anchor), and empty -promise-sweep
+// runs it once at -promise, same as before either flag existed.
+func runSweep(cfg sim.Config, spec, out, policiesSpec, promisesSpec string) error {
 	sizes, err := parseSizes(spec)
 	if err != nil {
 		return err
 	}
+	promises, err := parsePromises(promisesSpec, cfg.Promise)
+	if err != nil {
+		return err
+	}
+	policies, err := parsePolicies(policiesSpec)
+	if err != nil {
+		return err
+	}
 
+	for i, pr := range promises {
+		if len(promises) > 1 {
+			if i > 0 {
+				fmt.Println()
+			}
+			fmt.Printf("=== promise %s ===\n", pr)
+		}
+		pcfg := cfg
+		pcfg.Promise = pr
+		outPath := out
+		if outPath != "" && len(promises) > 1 {
+			outPath = suffixPath(out, pr)
+		}
+		if len(policies) == 0 {
+			err = runClassicSweep(pcfg, sizes, outPath)
+		} else {
+			err = runMultiSweep(pcfg, sizes, policies, outPath)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runClassicSweep is the original two-policy (greedy vs batched) sweep,
+// unchanged since before -policies existed.
+func runClassicSweep(cfg sim.Config, sizes []int, out string) error {
 	sw := metrics.Sweep{BasePolicy: "greedy", AltPolicy: "batched", Seed: cfg.Seed}
 	for _, n := range sizes {
 		base := cfg
@@ -222,6 +317,111 @@ func runSweep(cfg sim.Config, spec, out string) error {
 		fmt.Printf("\nwrote %s\n", out)
 	}
 	return nil
+}
+
+// runMultiSweep is the N-policy sweep (typically greedy,batched,bundled). Every
+// policy runs on the SAME seed and promise, so the order stream is identical
+// across all of them -- the same guarantee runClassicSweep enforces for its
+// pair, generalised to however many policies were named.
+func runMultiSweep(cfg sim.Config, sizes []int, policies []string, out string) error {
+	ms := metrics.MultiSweep{Policies: policies, Seed: cfg.Seed, Promise: cfg.Promise}
+	for _, n := range sizes {
+		row := metrics.MultiSweepRow{Couriers: n}
+		firstSpawned := -1
+		for i, p := range policies {
+			pc := cfg
+			pc.Policy, pc.Couriers = p, n
+			rep, _, err := runOne(pc)
+			if err != nil {
+				return err
+			}
+			if i == 0 {
+				firstSpawned = rep.Spawned
+				ms.Provenance = rep.Provenance
+			} else if rep.Spawned != firstSpawned {
+				return fmt.Errorf("fleet size %d: policy %s spawned %d orders, %s spawned %d; the scenarios differ",
+					n, p, rep.Spawned, policies[0], firstSpawned)
+			}
+			row.Reports = append(row.Reports, rep)
+		}
+		ms.Orders = firstSpawned
+		ms.Rows = append(ms.Rows, row)
+	}
+
+	fmt.Print(ms.Render())
+	if out != "" {
+		b, err := json.MarshalIndent(ms, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("\nwrote %s\n", out)
+	}
+	return nil
+}
+
+// parsePolicies parses -policies. Empty means "use the classic two-policy
+// sweep", signalled by a nil slice -- distinct from an explicit list.
+func parsePolicies(spec string) ([]string, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, p := range strings.Split(spec, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		switch p {
+		case "greedy", "batched", "bundled":
+			out = append(out, p)
+		default:
+			return nil, fmt.Errorf("-policies: unknown policy %q (want greedy, batched or bundled)", p)
+		}
+	}
+	if len(out) < 2 {
+		return nil, fmt.Errorf("-policies needs at least two policies to compare")
+	}
+	return out, nil
+}
+
+// parsePromises parses -promise-sweep. Empty means "just the one -promise
+// value", so the sweep loop always has at least one iteration.
+func parsePromises(spec string, def time.Duration) ([]time.Duration, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return []time.Duration{def}, nil
+	}
+	var out []time.Duration
+	for _, p := range strings.Split(spec, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		d, err := time.ParseDuration(p)
+		if err != nil {
+			return nil, fmt.Errorf("-promise-sweep: %q is not a duration: %w", p, err)
+		}
+		if d <= 0 {
+			return nil, fmt.Errorf("-promise-sweep: promise must be positive, got %s", d)
+		}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		return []time.Duration{def}, nil
+	}
+	return out, nil
+}
+
+// suffixPath inserts a promise value before a file extension, so sweeping
+// several promises with -out set does not have each one overwrite the last.
+func suffixPath(path string, d time.Duration) string {
+	ext := filepath.Ext(path)
+	base := strings.TrimSuffix(path, ext)
+	return fmt.Sprintf("%s.%s%s", base, d, ext)
 }
 
 func parseSizes(spec string) ([]int, error) {

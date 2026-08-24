@@ -31,7 +31,13 @@ type Runner struct {
 	Demand *Demand
 	Routes routing.Provider
 
-	legs        map[string]*leg
+	legs map[string]*leg
+
+	// handoverUntil is when a courier in CourierAtCustomer may finish the
+	// doorstep and move on. Keyed like legs, and for the same reason: courier
+	// id, cleared on completion.
+	handoverUntil map[string]time.Time
+
 	nextArrival time.Time
 	spawned     int
 	assigned    int
@@ -47,7 +53,8 @@ func NewRunner(clock *Virtual, w *World, eng *optimizer.Engine, p optimizer.Poli
 	dem *Demand, routes routing.Provider) *Runner {
 	r := &Runner{
 		Clock: clock, World: w, Engine: eng, Policy: p, Demand: dem, Routes: routes,
-		legs: make(map[string]*leg),
+		legs:          make(map[string]*leg),
+		handoverUntil: make(map[string]time.Time),
 	}
 	now := clock.Now()
 	r.nextArrival = now.Add(dem.NextInterval(now))
@@ -170,6 +177,8 @@ func (r *Runner) moveCouriers(now time.Time) {
 			r.waitForPicking(c, now)
 		case domain.CourierToCustomer:
 			r.driveToCustomer(c, now)
+		case domain.CourierAtCustomer:
+			r.waitForHandover(c, now)
 		case domain.CourierReturning:
 			r.driveHome(c, now)
 		case domain.CourierIdle:
@@ -197,8 +206,14 @@ func (r *Runner) driveToBranch(c *domain.Courier, now time.Time) {
 		delete(r.legs, c.ID)
 		c.Loc = b.Loc
 		c.State = domain.CourierAtBranch
+		// On a tour every basket is picked as one merged basket, so every order
+		// on it enters picking together -- not just the current stop's.
+		for _, id := range r.tourOrderIDs(c, a.OrderID) {
+			if o, ok := r.World.Order(id); ok {
+				o.Status = domain.OrderPicking
+			}
+		}
 		if o, ok := r.World.Order(a.OrderID); ok {
-			o.Status = domain.OrderPicking
 			r.World.log.Info("courier at branch, picking",
 				obs.KeyEvent, obs.EventOrderPicking,
 				obs.KeyOrderID, o.ID,
@@ -226,8 +241,16 @@ func (r *Runner) waitForPicking(c *domain.Courier, now time.Time) {
 		c.State = domain.CourierIdle
 		return
 	}
-	o.PickedUpAt = now
-	o.Status = domain.OrderInTransit
+	// The courier loads every basket on the tour in one go, so all of them are
+	// in transit from this moment -- including the ones whose doorstep is third.
+	// Leaving the later stops in "picking" would understate exposure time and
+	// make the dashboard show baskets still being picked while they ride.
+	for _, id := range r.tourOrderIDs(c, a.OrderID) {
+		if to, ok := r.World.Order(id); ok {
+			to.PickedUpAt = now
+			to.Status = domain.OrderInTransit
+		}
+	}
 	c.State = domain.CourierToCustomer
 	delete(r.legs, c.ID)
 	r.World.log.Info("order picked up",
@@ -241,56 +264,164 @@ func (r *Runner) waitForPicking(c *domain.Courier, now time.Time) {
 }
 
 func (r *Runner) driveToCustomer(c *domain.Courier, now time.Time) {
-	a, ok := r.World.Assignment(c.AssignmentID)
-	if !ok {
-		c.State = domain.CourierIdle
-		return
-	}
-	o, ok := r.World.Order(a.OrderID)
+	_, o, ok := r.currentAssignment(c)
 	if !ok {
 		c.State = domain.CourierIdle
 		return
 	}
 	l := r.legFor(c, o.Dest, now)
 	l.advance(c, now)
-	if l.arrived(now) {
-		delete(r.legs, c.ID)
-		c.Loc = o.Dest
-		o.DeliveredAt = now
-		o.Status = domain.OrderDelivered
-		r.delivered++
+	if !l.arrived(now) {
+		return
+	}
+	delete(r.legs, c.ID)
+	c.Loc = o.Dest
 
-		// Late is derived here rather than left to the reader: a log line that
-		// needs a second query to answer "did this miss the promise" is a log
-		// line nobody checks.
+	// Handover -- the doorstep time ScoreTour/walkTour already charged into
+	// every ETA (tour.go: "done := arrive.Add(e.Tours.Handover)") -- must
+	// actually elapse here, or the simulator delivers faster than the cost
+	// model that dispatched it assumed, and every timing metric this policy
+	// is measured on is quietly optimistic. Zero (Greedy/Batched, and Bundled
+	// before this field existed) skips the wait entirely: the exact same
+	// immediate finalize as before, so those policies' published numbers do
+	// not move by a tick.
+	if r.Engine.Tours.Handover <= 0 {
+		r.finalizeDelivery(c, now)
+		return
+	}
+	c.State = domain.CourierAtCustomer
+	r.handoverUntil[c.ID] = now.Add(r.Engine.Tours.Handover)
+}
+
+// waitForHandover holds a courier at the doorstep until the modelled handover
+// time elapses, mirroring waitForPicking's wait at the branch.
+func (r *Runner) waitForHandover(c *domain.Courier, now time.Time) {
+	until, ok := r.handoverUntil[c.ID]
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+	if now.Before(until) {
+		return // this is the dwell time the cost model charges as handover
+	}
+	delete(r.handoverUntil, c.ID)
+	r.finalizeDelivery(c, now)
+}
+
+// finalizeDelivery marks the current stop delivered and either advances the
+// courier's tour to the next doorstep or, if this was the last (or only) stop,
+// sends it home. now is when the handover actually completed, not when the
+// courier arrived -- see driveToCustomer.
+func (r *Runner) finalizeDelivery(c *domain.Courier, now time.Time) {
+	a, o, ok := r.currentAssignment(c)
+	if !ok {
+		c.State = domain.CourierIdle
+		return
+	}
+
+	o.DeliveredAt = now
+	o.Status = domain.OrderDelivered
+	r.delivered++
+
+	// Late is derived here rather than left to the reader: a log line that
+	// needs a second query to answer "did this miss the promise" is a log
+	// line nobody checks.
+	//
+	// etaErrorSec below is near-zero BY CONSTRUCTION with the analytic
+	// provider, and must not be read as evidence the model is accurate:
+	// courier movement interpolates to arrive exactly when the provider
+	// predicted, picking reserves exactly the duration that was scored, and
+	// handover (above) waits exactly what was charged, so the only residue is
+	// tick rounding (measured: -9s..+3s over 125 deliveries). It becomes a
+	// real accuracy signal once travel time comes from a road network
+	// independent of the estimate, or once anything re-plans mid-flight. The
+	// field is emitted now so that comparison exists the moment either lands.
+	slack := o.PromiseBy.Sub(now)
+	r.World.log.Info("order delivered",
+		obs.KeyEvent, obs.EventOrderDelivered,
+		obs.KeyOrderID, o.ID,
+		obs.KeyBranchID, o.BranchID,
+		obs.KeyCourierID, c.ID,
+		obs.SimTime(now),
+		"totalSec", int(now.Sub(o.PlacedAt).Seconds()),
+		"onTime", slack >= 0,
+		"slackSec", int(slack.Seconds()),
+		"projectedEta", a.ProjectedETA.Format("15:04:05"),
+		"etaErrorSec", int(now.Sub(a.ProjectedETA).Seconds()),
+	)
+
+	// A tour keeps going: advance to the next doorstep instead of heading
+	// home, and re-point AssignmentID at the new current stop so every
+	// existing single-order code path keeps working.
+	if t, ok := r.tourOf(c); ok {
+		t.Advance()
+		if next, more := t.CurrentOrderID(); more {
+			c.AssignmentID = next
+			c.State = domain.CourierToCustomer
+			return
+		}
+		// Tour finished. Busy time is charged ONCE here, over the whole tour,
+		// not per delivered order.
 		//
-		// etaErrorSec below is near-zero BY CONSTRUCTION with the analytic
-		// provider, and must not be read as evidence the model is accurate:
-		// courier movement interpolates to arrive exactly when the provider
-		// predicted, and picking reserves exactly the duration that was scored,
-		// so the only residue is tick rounding (measured: -9s..+3s over 125
-		// deliveries). It becomes a real accuracy signal once travel time comes
-		// from a road network independent of the estimate, or once anything
-		// re-plans mid-flight. The field is emitted now so that comparison
-		// exists the moment either lands.
-		slack := o.PromiseBy.Sub(now)
-		r.World.log.Info("order delivered",
-			obs.KeyEvent, obs.EventOrderDelivered,
-			obs.KeyOrderID, o.ID,
-			obs.KeyBranchID, o.BranchID,
+		// Charging per order double-counted it: three orders on one tour each
+		// added (now - AssignedAt), three overlapping intervals from the same
+		// commit instant, which pushed courier utilisation past 100% and made
+		// the fleet look busier the better bundling worked. The single-order
+		// path below is the same formula with one stop, so nothing about the
+		// already-published Greedy/Batched numbers moves.
+		c.BusyTotal += now.Sub(t.CreatedAt)
+		c.AssignmentID = ""
+		c.TourID = ""
+		c.State = domain.CourierReturning
+		r.World.log.Info("tour completed",
+			obs.KeyEvent, obs.EventTourCompleted,
+			"tourId", t.ID,
 			obs.KeyCourierID, c.ID,
 			obs.SimTime(now),
-			"totalSec", int(now.Sub(o.PlacedAt).Seconds()),
-			"onTime", slack >= 0,
-			"slackSec", int(slack.Seconds()),
-			"projectedEta", a.ProjectedETA.Format("15:04:05"),
-			"etaErrorSec", int(now.Sub(a.ProjectedETA).Seconds()),
+			"stops", t.Len(),
+			"tourSec", int(now.Sub(t.CreatedAt).Seconds()),
 		)
-
-		c.BusyTotal += now.Sub(o.AssignedAt)
-		c.AssignmentID = ""
-		c.State = domain.CourierReturning
+		return
 	}
+
+	c.BusyTotal += now.Sub(o.AssignedAt)
+	c.AssignmentID = ""
+	c.State = domain.CourierReturning
+}
+
+// currentAssignment resolves the courier's current stop: the assignment and
+// order for c.AssignmentID. Shared by driveToCustomer and finalizeDelivery so
+// both always look up the SAME stop, whether or not a handover wait sits
+// between arrival and finalizing it.
+func (r *Runner) currentAssignment(c *domain.Courier) (*domain.Assignment, *domain.Order, bool) {
+	a, ok := r.World.Assignment(c.AssignmentID)
+	if !ok {
+		return nil, nil, false
+	}
+	o, ok := r.World.Order(a.OrderID)
+	if !ok {
+		return nil, nil, false
+	}
+	return a, o, true
+}
+
+// tourOrderIDs is every order the courier is carrying: the whole tour manifest,
+// or just fallback when it is running a plain single-order assignment. It lets
+// one loop serve both paths instead of duplicating each state transition.
+func (r *Runner) tourOrderIDs(c *domain.Courier, fallback string) []string {
+	if t, ok := r.tourOf(c); ok {
+		return t.OrderIDs
+	}
+	return []string{fallback}
+}
+
+// tourOf returns the courier's live tour, false when it is running a plain
+// single-order assignment.
+func (r *Runner) tourOf(c *domain.Courier) (*domain.Tour, bool) {
+	if c.TourID == "" {
+		return nil, false
+	}
+	return r.World.Tour(c.TourID)
 }
 
 func (r *Runner) driveHome(c *domain.Courier, now time.Time) {
@@ -323,7 +454,15 @@ func (r *Runner) legFor(c *domain.Courier, dst domain.Point, now time.Time) *leg
 	if err != nil {
 		// The analytic provider cannot fail; a network backend can. Treat it as a
 		// zero-duration hop straight to the destination so the courier is not
-		// stranded mid-run.
+		// stranded mid-run -- but log it, because a silent fallback here is
+		// indistinguishable from the analytic backend having been selected all
+		// along, which is exactly the confusion this event exists to catch.
+		r.World.log.Warn("routing backend failed for this leg, falling back to a straight line",
+			obs.KeyEvent, obs.EventRouteFallback,
+			obs.KeyCourierID, c.ID,
+			obs.KeyReason, err.Error(),
+			obs.SimTime(now),
+		)
 		l = &leg{
 			path:   domain.NewPolyline([]domain.Point{c.Loc, dst}),
 			to:     dst,
@@ -386,6 +525,10 @@ func (d dispatchView) AvailableCouriers(now time.Time) []*domain.Courier {
 
 func (d dispatchView) Commit(a domain.Assignment, pickDur time.Duration, now time.Time) error {
 	return d.w.Commit(a, pickDur, now)
+}
+
+func (d dispatchView) CommitTour(t *domain.Tour, as []domain.Assignment, pickDur time.Duration, now time.Time) error {
+	return d.w.CommitTour(t, as, pickDur, now)
 }
 
 func (d dispatchView) RecordDecision(dec domain.Decision) { d.w.RecordDecision(dec) }
