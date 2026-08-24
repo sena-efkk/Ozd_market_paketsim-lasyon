@@ -28,7 +28,8 @@ func (f fakeStock) Missing(branchID string, skus []string) []string {
 	return out
 }
 
-func (f fakeStock) Name(sku string) string { return sku }
+func (f fakeStock) Name(sku string) string   { return sku }
+func (f fakeStock) Price(sku string) float64 { return 0 }
 
 func (f fakeStock) withhold(branchID, sku string) {
 	if f.withheld[branchID] == nil {

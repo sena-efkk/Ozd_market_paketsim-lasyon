@@ -18,6 +18,7 @@ type tourStock struct{}
 
 func (tourStock) Missing(branchID string, skus []string) []string { return nil }
 func (tourStock) Name(sku string) string                          { return sku }
+func (tourStock) Price(sku string) float64                        { return 0 }
 
 // gridRoutes is a routing provider with straight-line distance and a fixed
 // speed, so expected durations are hand-computable and a sequencing assertion

@@ -21,6 +21,7 @@ import (
 type Provider interface {
 	Missing(branchID string, skus []string) []string
 	Name(sku string) string
+	Price(sku string) float64
 }
 
 // Memory is a synthetic, deterministic stock table.
@@ -28,6 +29,7 @@ type Memory struct {
 	// carried[branchID][sku] is true when the branch stocks the SKU.
 	carried map[string]map[string]bool
 	names   map[string]string
+	prices  map[string]float64
 }
 
 // NewSynthetic builds an assortment table from the seed. Each branch
@@ -37,9 +39,11 @@ func NewSynthetic(s *store.Seed, rnd *rand.Rand) *Memory {
 	m := &Memory{
 		carried: make(map[string]map[string]bool, len(s.Branches)),
 		names:   make(map[string]string, len(s.SKUs)),
+		prices:  make(map[string]float64, len(s.SKUs)),
 	}
 	for _, k := range s.SKUs {
 		m.names[k.SKU] = k.Name
+		m.prices[k.SKU] = k.PriceTRY
 	}
 	// Iterate branches and SKUs in a fixed order so the draw sequence -- and
 	// therefore the table -- is reproducible.
@@ -72,6 +76,10 @@ func (m *Memory) Name(sku string) string {
 		return n
 	}
 	return sku
+}
+
+func (m *Memory) Price(sku string) float64 {
+	return m.prices[sku]
 }
 
 // Set overrides one cell. Used by tests and by the dashboard's "mark out of

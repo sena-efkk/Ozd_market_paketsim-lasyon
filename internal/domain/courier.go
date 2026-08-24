@@ -49,6 +49,7 @@ func (s CourierState) Available() bool { return s == CourierIdle || s == Courier
 // Courier is a delivery rider.
 type Courier struct {
 	ID       string       `json:"id"`
+	Plate    string       `json:"plate"`
 	Loc      Point        `json:"loc"`
 	State    CourierState `json:"state"`
 	ShiftEnd time.Time    `json:"shiftEnd"`

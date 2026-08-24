@@ -106,11 +106,18 @@ func NewScenario(cfg Config) (*Scenario, error) {
 		return nil, err
 	}
 
-	// Two independent streams derived from one seed. Keeping stock generation off
-	// the demand stream means changing the catalogue cannot silently reshuffle the
-	// order stream, which would break the comparison in a way nothing would catch.
+	// Three independent streams derived from one seed. Keeping stock generation
+	// off the demand stream means changing the catalogue cannot silently
+	// reshuffle the order stream, which would break the comparison in a way
+	// nothing would catch. rndFlavor is separate for the same reason: it only
+	// ever feeds Order's courier-panel-only decorative fields (delivery note,
+	// address detail, payment method) -- see Demand.flavor's doc -- and sharing
+	// a stream with rndDemand would perturb Dest/Lines/PromiseBy for every
+	// order after the first one that draws from it, for a purely cosmetic
+	// reason.
 	rndStock := rand.New(rand.NewSource(cfg.Seed))
 	rndDemand := rand.New(rand.NewSource(cfg.Seed ^ 0x5DEECE66D))
+	rndFlavor := rand.New(rand.NewSource(cfg.Seed ^ 0x2545F4914F6CDD1D))
 
 	base, err := newRouteProvider(cfg)
 	if err != nil {
@@ -158,6 +165,7 @@ func NewScenario(cfg Config) (*Scenario, error) {
 		cfg.Start.Add(time.Duration(cfg.ShiftHours*float64(time.Hour))), cfg.CourierKmh)
 
 	dem := NewDemand(sd, rndDemand, cfg.OrdersPerHour, cfg.Promise)
+	dem.SetFlavor(rndFlavor)
 	runner := NewRunner(clock, world, eng, pol, dem, cache)
 
 	return &Scenario{

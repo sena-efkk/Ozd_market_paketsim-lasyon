@@ -91,6 +91,7 @@ func SpawnCouriers(w *World, n int, shiftEnd time.Time, speedKmh float64) {
 		b := branches[i%len(branches)]
 		w.AddCourier(domain.Courier{
 			ID:           fmt.Sprintf("CR-%02d", i+1),
+			Plate:        courierPlate(i),
 			Loc:          b.Loc,
 			State:        domain.CourierIdle,
 			HomeBranchID: b.ID,
@@ -98,4 +99,24 @@ func SpawnCouriers(w *World, n int, shiftEnd time.Time, speedKmh float64) {
 			SpeedKmh:     speedKmh,
 		})
 	}
+}
+
+// courierPlateLetterGroups cycles through a fixed set of three-letter groups
+// for courierPlate. Not exhaustive -- just enough that a fleet of a few dozen
+// couriers doesn't all carry the same three letters.
+var courierPlateLetterGroups = []string{
+	"ABC", "BCD", "DEF", "EFG", "FGH", "GHK", "HKL", "KLM", "LMN", "MNP",
+}
+
+// courierPlate returns a deterministic, Bursa-registered-looking plate (16 is
+// Bursa's real province code) for spawn index i.
+//
+// Deterministic, not random, on purpose: two runs of the same seed must spawn
+// an identical fleet, and a courier's plate is part of that fleet's identity
+// the same way its id is -- drawing it from math/rand would make it depend on
+// draw order relative to demand/stock generation, one more thing that could
+// silently drift between a measurement run and a live dashboard reset.
+func courierPlate(i int) string {
+	group := courierPlateLetterGroups[i%len(courierPlateLetterGroups)]
+	return fmt.Sprintf("16 %s %03d", group, 100+i)
 }

@@ -24,6 +24,9 @@ type SKU struct {
 	// question from whether it is on the shelf right now, and conflating them puts
 	// a hard ceiling on service rate that no fleet size can lift.
 	AssortmentGap float64 `json:"assortmentGap"`
+	// PriceTRY is a plausible retail price, used only to show a basket total on
+	// the courier panel's payment card. Not a real Özdilek price list.
+	PriceTRY float64 `json:"priceTry"`
 }
 
 // DemandZone is a weighted area from which synthetic customer locations are

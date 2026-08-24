@@ -31,13 +31,25 @@ func DefaultDemandProfile() DemandProfile {
 
 func (p DemandProfile) At(t time.Time) float64 { return p[t.Hour()] }
 
-// Demand generates synthetic orders. All randomness comes from the injected
-// *rand.Rand, so a seed fully determines the order stream and two policies can
-// be compared on identical input.
+// Demand generates synthetic orders. All randomness that affects WHAT is
+// ordered and WHEN comes from the injected *rand.Rand, so a seed fully
+// determines the order stream and two policies can be compared on identical
+// input.
 type Demand struct {
 	zones []store.DemandZone
 	skus  []store.SKU
 	rnd   *rand.Rand
+
+	// flavor draws the courier-panel-only decorative fields (delivery note,
+	// address detail, payment method) from a stream INDEPENDENT of rnd. These
+	// fields feed no cost term and no dispatch decision, but consuming draws
+	// from the same stream as Dest/Lines/PromiseBy would still shift every
+	// order after the first one that uses it, perturbing the exact order
+	// stream every measured finding in this project is computed against, for
+	// a purely cosmetic reason. A nil flavor (the zero value) is valid: the
+	// flavour fields are simply left blank, which is why every call site below
+	// checks for it rather than assuming callers always provide one.
+	flavor *rand.Rand
 
 	// BaseOrdersPerHour is the arrival rate at profile 1.0.
 	BaseOrdersPerHour float64
@@ -74,6 +86,13 @@ func NewDemand(s *store.Seed, rnd *rand.Rand, baseOrdersPerHour float64, promise
 	return d
 }
 
+// SetFlavor wires the independent random stream for the courier-panel-only
+// decorative fields (delivery note, address detail, payment method) -- see the
+// flavor field's doc for why it must be a separate stream from rnd. Optional:
+// skip this call and every order simply carries none of those fields, which is
+// exactly what cmd/sim's measurement runs do, since nothing there reads them.
+func (d *Demand) SetFlavor(rnd *rand.Rand) { d.flavor = rnd }
+
 // NextInterval returns the wait until the next arrival, drawn from an exponential
 // distribution at the rate applicable at now (a Poisson process).
 func (d *Demand) NextInterval(now time.Time) time.Duration {
@@ -102,13 +121,68 @@ func (d *Demand) Order(now time.Time) domain.Order {
 // counter as Order, so IDs never collide between generated and injected orders.
 func (d *Demand) OrderAt(now time.Time, dest domain.Point) domain.Order {
 	d.seq++
-	return domain.Order{
+	lines, totalTRY := d.sampleBasket()
+	o := domain.Order{
 		ID:        fmt.Sprintf("ORD-%05d", d.seq),
 		Dest:      dest,
-		Lines:     d.sampleBasket(),
+		Lines:     lines,
 		Status:    domain.OrderPending,
 		PlacedAt:  now,
 		PromiseBy: now.Add(d.PromiseWindow),
+	}
+	d.applyFlavor(&o, totalTRY)
+	return o
+}
+
+// deliveryNotes is a fixed pool of courier instructions. About half of orders
+// carry none, which is roughly how often a real customer actually leaves one.
+var deliveryNotes = []string{
+	"Zili çalmayın, bebek uyuyor.",
+	"Kapıya bırakın, temassız teslimat.",
+	"Güvenliğe/resepsiyona bırakabilirsiniz.",
+	"Geldiğinizde arayın lütfen.",
+	"Asansör arızalı, lütfen merdivenden çıkın.",
+	"Kapıcıya teslim edilebilir.",
+}
+
+// doorbellSurnames stands in for the "Zil: ___" name on a synthetic address
+// brief -- see AddressDetail's doc: this has no connection to any real person.
+var doorbellSurnames = []string{
+	"Yılmaz", "Kaya", "Demir", "Şahin", "Çelik",
+	"Yıldız", "Aydın", "Öztürk", "Arslan", "Doğan",
+}
+
+// applyFlavor fills Order's courier-panel-only decorative fields from the
+// independent flavor stream. A nil flavor (see the field's doc) leaves them
+// all blank -- exactly cmd/sim's measurement runs, which never wire one up
+// because nothing there reads these fields.
+func (d *Demand) applyFlavor(o *domain.Order, totalTRY float64) {
+	if d.flavor == nil {
+		return
+	}
+	o.TotalTRY = totalTRY
+
+	if d.flavor.Float64() < 0.45 {
+		o.DeliveryNote = deliveryNotes[d.flavor.Intn(len(deliveryNotes))]
+	}
+
+	floor := 1 + d.flavor.Intn(8)
+	apt := 1 + d.flavor.Intn(16)
+	name := doorbellSurnames[d.flavor.Intn(len(doorbellSurnames))]
+	if d.flavor.Float64() < 0.35 {
+		code := 1000 + d.flavor.Intn(9000)
+		o.AddressDetail = fmt.Sprintf("Kat %d, Daire %d, Zil: %s · Site giriş kodu: %d#", floor, apt, name, code)
+	} else {
+		o.AddressDetail = fmt.Sprintf("Kat %d, Daire %d, Zil: %s", floor, apt, name)
+	}
+
+	switch r := d.flavor.Float64(); {
+	case r < 0.70:
+		o.PaymentMethod = domain.PaymentOnlinePaid
+	case r < 0.85:
+		o.PaymentMethod = domain.PaymentCODCard
+	default:
+		o.PaymentMethod = domain.PaymentCODCash
 	}
 }
 
@@ -131,7 +205,10 @@ func (d *Demand) sampleDest() domain.Point {
 }
 
 // sampleBasket draws distinct SKUs by popularity, with a lognormal line count.
-func (d *Demand) sampleBasket() []domain.OrderLine {
+// The returned total is priced from data/skus.json's synthetic priceTry field
+// (see that file's _priceNote) -- shown on the courier panel's payment card,
+// never read by the cost model.
+func (d *Demand) sampleBasket() ([]domain.OrderLine, float64) {
 	lines := int(math.Round(math.Exp(2.15 + 0.62*d.rnd.NormFloat64())))
 	if lines < 1 {
 		lines = 1
@@ -142,6 +219,7 @@ func (d *Demand) sampleBasket() []domain.OrderLine {
 
 	picked := make(map[int]bool, lines)
 	out := make([]domain.OrderLine, 0, lines)
+	var totalTRY float64
 	total := d.skuCum[len(d.skuCum)-1]
 	for len(out) < lines {
 		x := d.rnd.Float64() * total
@@ -163,6 +241,7 @@ func (d *Demand) sampleBasket() []domain.OrderLine {
 			Qty:      qty,
 			Category: d.skus[i].Category,
 		})
+		totalTRY += float64(qty) * d.skus[i].PriceTRY
 	}
-	return out
+	return out, totalTRY
 }

@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"fmt"
 	"time"
 
 	"marketpaket/internal/domain"
@@ -157,6 +158,45 @@ func (r *Runner) CourierLeg(courierID string, now time.Time) (LegProgress, bool)
 	return lp, true
 }
 
+// CompleteCurrentStop lets an external caller -- the courier-facing panel's
+// "Teslim Ettim" button -- mark the courier's current stop finished right now,
+// rather than waiting for the virtual clock or the modelled handover timer to
+// catch up. That timer exists to price a cost the SIMULATED clock would
+// otherwise skip; a real confirmation from the "courier" IS that handover
+// completing, so there is nothing left to wait out once it arrives.
+//
+// Only valid while the courier is actually carrying something to a customer
+// (CourierToCustomer: still riding, or CourierAtCustomer: already arrived,
+// mid handover-wait). Confirming a delivery while riding to a BRANCH, or with
+// no assignment at all, is not a real action, and returns an error rather than
+// silently doing something a caller did not ask for.
+func (r *Runner) CompleteCurrentStop(courierID string, now time.Time) error {
+	c, ok := r.World.Courier(courierID)
+	if !ok {
+		return fmt.Errorf("runner: unknown courier %q", courierID)
+	}
+	switch c.State {
+	case domain.CourierToCustomer:
+		// Confirmed early, mid-ride: credit the remaining distance and place the
+		// courier exactly where arrival would have, so DistanceM and Loc stay
+		// consistent with a courier who actually covered the route rather than
+		// one who teleported.
+		if l, ok := r.legs[c.ID]; ok {
+			c.Loc = l.path.At(1)
+			if d := l.distM - l.movedM; d > 0 {
+				c.DistanceM += d
+			}
+			delete(r.legs, c.ID)
+		}
+	case domain.CourierAtCustomer:
+		delete(r.handoverUntil, c.ID)
+	default:
+		return fmt.Errorf("runner: courier %s is %s, not delivering anything to confirm", c.ID, c.State)
+	}
+	r.finalizeDelivery(c, now)
+	return nil
+}
+
 func (r *Runner) spawnArrivals(now time.Time) {
 	// A loop, not an if: at high simulated speed several arrivals can fall
 	// inside one tick, and dropping the extras would quietly reduce the load.
@@ -236,6 +276,18 @@ func (r *Runner) waitForPicking(c *domain.Courier, now time.Time) {
 	if now.Before(a.PickingDoneAt) {
 		return // basket not ready; this is the idle time the cost model charges
 	}
+	r.finalizePickup(c, a, now)
+}
+
+// finalizePickup departs the branch: every basket on the tour becomes
+// in-transit at once (the courier loads them all in one trip), the courier
+// heads for its first customer, and the branch leg is cleared. Shared by the
+// automatic path (waitForPicking, once the virtual clock passes
+// a.PickingDoneAt) and the courier-confirmed one (ConfirmPickup) for the same
+// reason finalizeDelivery is shared below: one real action and one simulated
+// timer both end at the same state, and duplicating the transition between
+// them is exactly how the two would eventually drift.
+func (r *Runner) finalizePickup(c *domain.Courier, a *domain.Assignment, now time.Time) {
 	o, ok := r.World.Order(a.OrderID)
 	if !ok {
 		c.State = domain.CourierIdle
@@ -261,6 +313,38 @@ func (r *Runner) waitForPicking(c *domain.Courier, now time.Time) {
 		obs.SimTime(now),
 		"atBranchSec", int(now.Sub(a.CourierAtBranchAt).Seconds()),
 	)
+}
+
+// ConfirmPickup lets the courier-facing panel's "Siparişleri Aldım, Yola
+// Çıkıyorum" button depart the branch the instant the courier taps it, rather
+// than waiting for the next tick to notice the virtual clock passed
+// a.PickingDoneAt -- the same relationship CompleteCurrentStop has to the
+// automatic arrival/handover path, mirrored for the OTHER end of a trip.
+//
+// It only succeeds once picking is genuinely done (now >= PickingDoneAt): a
+// courier cannot depart with a basket that is not physically packed yet, no
+// matter how eagerly the button is tapped. If the courier never taps it at
+// all, waitForPicking still fires on its own the moment picking finishes --
+// this is a shortcut, never a requirement, so cmd/sim's fully automatic,
+// unattended measurement runs are completely unaffected by this existing.
+func (r *Runner) ConfirmPickup(courierID string, now time.Time) error {
+	c, ok := r.World.Courier(courierID)
+	if !ok {
+		return fmt.Errorf("runner: unknown courier %q", courierID)
+	}
+	if c.State != domain.CourierAtBranch {
+		return fmt.Errorf("runner: courier %s is %s, not waiting at a branch to confirm pickup", c.ID, c.State)
+	}
+	a, ok := r.World.Assignment(c.AssignmentID)
+	if !ok {
+		return fmt.Errorf("runner: courier %s has no active assignment", c.ID)
+	}
+	if now.Before(a.PickingDoneAt) {
+		return fmt.Errorf("runner: basket not ready yet, %s remaining",
+			a.PickingDoneAt.Sub(now).Round(time.Second))
+	}
+	r.finalizePickup(c, a, now)
+	return nil
 }
 
 func (r *Runner) driveToCustomer(c *domain.Courier, now time.Time) {

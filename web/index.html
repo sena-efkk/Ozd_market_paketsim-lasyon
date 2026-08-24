@@ -107,6 +107,8 @@
   .courier-row.selected{border-color:var(--accent);background:rgba(79,140,255,.12)}
   .courier-row .top{display:flex;align-items:center;gap:7px}
   .courier-row .cid{font-weight:600;font-variant-numeric:tabular-nums}
+  .courier-row .plate{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums;
+    background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:1px 5px}
   .courier-row .st{color:var(--muted);font-size:11px;margin-left:auto}
   .courier-row .meta{color:var(--muted);font-size:11px;margin-top:4px;font-variant-numeric:tabular-nums}
 
@@ -243,6 +245,8 @@
 <div class="topbar">
   <h1>Özdilek Bursa</h1>
   <div class="sub">Kurye Atama Simülasyonu</div>
+  <a class="btn" href="/courier.html" target="_blank" rel="noopener"
+     style="pointer-events:auto;margin-left:12px;text-decoration:none;color:inherit">🚴 Kurye Paneli</a>
   <div class="clock" id="clock">--:--:--</div>
 </div>
 
@@ -587,7 +591,7 @@ function renderCouriers(couriers) {
     MAP.setMarkerPos(rec.h, c.loc.lng, c.loc.lat);
     const el = rec.el;
     el.style.background = COURIER_COLORS[c.state] || '#fff';
-    el.title = `${c.id} — ${COURIER_LABELS[c.state] || c.state}\n${(c.distanceM/1000).toFixed(1)} km katetti`;
+    el.title = `${c.id}${c.plate ? ' · ' + c.plate : ''} — ${COURIER_LABELS[c.state] || c.state}\n${(c.distanceM/1000).toFixed(1)} km katetti`;
     el.style.opacity = c.state === 'off_shift' ? '0.35' : '1';
     // The selected courier is enlarged so it stays findable once the map has
     // flown to it and the surrounding markers look identical.
@@ -652,7 +656,7 @@ function renderCourierList(couriers) {
     // "which orders did this courier take", a numbered manifest does.
     body += courierManifestHTML(c);
     return `<div class="courier-row${sel}" data-id="${c.id}">
-      <div class="top">${dot}<span class="cid">${c.id}</span>
+      <div class="top">${dot}<span class="cid">${c.id}</span>${c.plate ? `<span class="plate">${c.plate}</span>` : ''}
       <span class="st">${COURIER_LABELS[c.state] || c.state}</span></div>
       ${body}
     </div>`;

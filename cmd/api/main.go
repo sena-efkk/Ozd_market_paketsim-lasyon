@@ -77,6 +77,10 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/config", srv.handleConfig)
 	mux.HandleFunc("GET /api/state", srv.handleState)
+	mux.HandleFunc("GET /api/couriers", srv.handleCourierRoster)
+	mux.HandleFunc("GET /api/courier/{id}", srv.handleCourierDetail)
+	mux.HandleFunc("POST /api/courier/{id}/complete", srv.handleCourierComplete)
+	mux.HandleFunc("POST /api/courier/{id}/confirm-pickup", srv.handleCourierConfirmPickup)
 	mux.HandleFunc("POST /api/orders", srv.handleInjectOrder)
 	mux.HandleFunc("POST /api/control", srv.handleControl)
 	mux.HandleFunc("POST /api/reset", srv.handleReset)
@@ -359,6 +363,265 @@ func boundedOrders(all []*domain.Order) []*domain.Order {
 
 func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildState())
+}
+
+// itemView is one basket line resolved to a human-readable name -- Order.Lines
+// only carries a SKU code, and a courier reading a delivery brief needs "1
+// Litre Süt", not "SKU-1003". Resolved server-side from inventory.Provider,
+// which already holds the name (see internal/inventory's existing Name()
+// method, used the same way for the optimizer's own rejection messages).
+type itemView struct {
+	SKU      string `json:"sku"`
+	Name     string `json:"name"`
+	Qty      int    `json:"qty"`
+	Category string `json:"category"`
+}
+
+// coldWarningFor turns a real, already-computed signal (domain.Order.ColdTier,
+// derived from the basket's own SKU categories) into the plain-language
+// handling instruction a courier app would show -- not a new fact, just a
+// readable phrasing of one that already existed.
+func coldWarningFor(tier domain.ColdTier) string {
+	switch tier {
+	case domain.ColdFrozen:
+		return "❄️ Donuk ürün var — buz torbasına / termal çantada taşıyın."
+	case domain.ColdChilled:
+		return "🧊 Soğuk ürün var — termal çantada taşıyın."
+	default:
+		return ""
+	}
+}
+
+// estimateBagCount is a plain packing heuristic -- roughly one bag per 10
+// units, plus one dedicated insulated bag whenever the basket has any
+// cold-chain item, never fewer than one. It is an ESTIMATE surfaced as one:
+// this project has no real warehouse packing record to draw from, unlike
+// ColdWarning above, which comes from a real, already-computed signal.
+func estimateBagCount(items []itemView, tier domain.ColdTier) int {
+	var qty int
+	for _, it := range items {
+		qty += it.Qty
+	}
+	bags := (qty + 9) / 10
+	if bags < 1 {
+		bags = 1
+	}
+	if tier != domain.ColdNone {
+		bags++
+	}
+	return bags
+}
+
+// courierOrderDetail is one order on the courier panel's own list -- the full
+// order plus everything Order itself only carries as an id or a code: the
+// branch name, resolved item names, and a plain-language cold-chain handling
+// warning. The courier panel is a scoped view (this courier's own job, nothing
+// else in the world), so it needs enough detail to stand alone; the main
+// dashboard already has the branch list to cross-reference against and
+// doesn't need this.
+type courierOrderDetail struct {
+	*domain.Order
+	BranchName string     `json:"branchName,omitempty"`
+	Items      []itemView `json:"items"`
+
+	// ColdWarning is a plain-language handling instruction derived from
+	// Order.ColdTier() -- a real signal already computed from the basket's own
+	// contents (see domain.Order.ColdTier), not invented for this panel. Empty
+	// for an all-ambient basket.
+	ColdWarning string `json:"coldWarning,omitempty"`
+
+	// BagCount is a packing ESTIMATE (see estimateBagCount), not a real
+	// warehouse packing record -- this project has none. Always labelled
+	// "tahmini" (estimated) on the panel for exactly that reason.
+	BagCount int `json:"bagCount"`
+
+	// Decision is the dispatch engine's own audit record for why THIS order
+	// went to this branch/courier -- the same Decision the manager dashboard's
+	// "Son Kararlar" feed already renders, surfaced here per-order instead of
+	// as a scrolling feed. Nil if the order was never actually assigned by the
+	// dispatcher (e.g. it is still pending).
+	Decision *domain.Decision `json:"decision,omitempty"`
+}
+
+// courierDetailPayload is the courier-facing panel's entire poll response: this
+// courier, their live leg, their full tour manifest, and the order detail for
+// every stop on it -- scoped to one courier rather than the whole world, which
+// is what makes GET /api/courier/{id} a fundamentally different endpoint from
+// GET /api/state rather than a filtered view of it.
+type courierDetailPayload struct {
+	Now time.Time `json:"now"`
+
+	Courier *domain.Courier      `json:"courier"`
+	Leg     *sim.LegProgress     `json:"leg,omitempty"`
+	Tour    *tourView            `json:"tour,omitempty"`
+	Orders  []courierOrderDetail `json:"orders"`
+
+	// CanComplete says whether "Teslim Ettim" is a real action right now --
+	// the courier page uses it to enable/disable the button, and
+	// handleCourierComplete enforces the same rule server-side, so a stale
+	// client can never trigger something the current state disallows.
+	CanComplete bool `json:"canComplete"`
+
+	// CanConfirmPickup is the same idea for the OTHER end of a trip: whether
+	// "Siparişleri Aldım, Yola Çıkıyorum" is a real action right now. False
+	// both when the courier isn't at a branch at all and when it is but
+	// picking genuinely isn't finished yet -- PickupReadyAt tells the panel
+	// which case it is, so it can show a countdown instead of just a greyed
+	// out button with no explanation.
+	CanConfirmPickup bool       `json:"canConfirmPickup"`
+	PickupReadyAt    *time.Time `json:"pickupReadyAt,omitempty"`
+
+	Provenance metrics.Provenance `json:"provenance"`
+}
+
+func (s *server) buildCourierDetail(id string) (courierDetailPayload, bool) {
+	sc := s.scenario()
+	c, ok := sc.World.Courier(id)
+	if !ok {
+		return courierDetailPayload{}, false
+	}
+	now := sc.Clock.Now()
+
+	var leg *sim.LegProgress
+	if lp, ok := sc.Runner.CourierLeg(id, now); ok {
+		leg = &lp
+	}
+	tv := tourViewFor(sc, c)
+
+	var orderIDs []string
+	switch {
+	case tv != nil:
+		for _, st := range tv.Stops {
+			orderIDs = append(orderIDs, st.OrderID)
+		}
+	case c.AssignmentID != "":
+		orderIDs = []string{c.AssignmentID}
+	}
+	orders := make([]courierOrderDetail, 0, len(orderIDs))
+	for _, oid := range orderIDs {
+		o, ok := sc.World.Order(oid)
+		if !ok {
+			continue
+		}
+		name := ""
+		if b, ok := sc.World.Branch(o.BranchID); ok {
+			name = b.Name
+		}
+		items := make([]itemView, len(o.Lines))
+		for i, l := range o.Lines {
+			items[i] = itemView{
+				SKU: l.SKU, Name: sc.Engine.Stock.Name(l.SKU),
+				Qty: l.Qty, Category: string(l.Category),
+			}
+		}
+		var dec *domain.Decision
+		if d, ok := sc.World.Decision(oid); ok {
+			dec = d
+		}
+		orders = append(orders, courierOrderDetail{
+			Order: o, BranchName: name, Items: items,
+			ColdWarning: coldWarningFor(o.ColdTier()),
+			BagCount:    estimateBagCount(items, o.ColdTier()),
+			Decision:    dec,
+		})
+	}
+
+	var pickupReadyAt *time.Time
+	canConfirmPickup := false
+	if c.State == domain.CourierAtBranch {
+		if a, ok := sc.World.Assignment(c.AssignmentID); ok {
+			t := a.PickingDoneAt
+			pickupReadyAt = &t
+			canConfirmPickup = !now.Before(a.PickingDoneAt)
+		}
+	}
+
+	return courierDetailPayload{
+		Now:              now,
+		Courier:          c,
+		Leg:              leg,
+		Tour:             tv,
+		Orders:           orders,
+		CanComplete:      c.State == domain.CourierToCustomer || c.State == domain.CourierAtCustomer,
+		CanConfirmPickup: canConfirmPickup,
+		PickupReadyAt:    pickupReadyAt,
+		Provenance:       sc.Prov,
+	}, true
+}
+
+// handleCourierRoster is deliberately the ONLY thing the courier panel is
+// allowed to learn about anyone other than itself: a bare list of ids to
+// populate the "which courier am I" picker that stands in for real login (see
+// courier.html). It must never grow branch names, KPIs, other couriers'
+// states, or anything else from the manager dashboard's world -- a courier's
+// screen is supposed to know its own job, not the operation.
+func (s *server) handleCourierRoster(w http.ResponseWriter, r *http.Request) {
+	sc := s.scenario()
+	cs := sc.World.Couriers()
+	ids := make([]string, len(cs))
+	for i, c := range cs {
+		ids[i] = c.ID
+	}
+	writeJSON(w, http.StatusOK, ids)
+}
+
+func (s *server) handleCourierDetail(w http.ResponseWriter, r *http.Request) {
+	payload, ok := s.buildCourierDetail(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown courier %q", r.PathValue("id")))
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *server) handleCourierConfirmPickup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sc := s.scenario()
+	now := sc.Clock.Now()
+	if err := sc.Runner.ConfirmPickup(id, now); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.metrics.Counter("api_courier_confirmations_total",
+		"Deliveries/pickups confirmed by the courier panel's own actions.",
+		map[string]string{"action": "pickup"})
+	s.log.Info("courier confirmed pickup",
+		obs.KeyEvent, "api.courier_confirmed_pickup",
+		obs.KeyCourierID, id,
+		obs.KeyRequestID, obs.RequestID(r.Context()),
+		obs.SimTime(now),
+	)
+	payload, ok := s.buildCourierDetail(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown courier %q", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *server) handleCourierComplete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sc := s.scenario()
+	now := sc.Clock.Now()
+	if err := sc.Runner.CompleteCurrentStop(id, now); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.metrics.Counter("api_courier_confirmations_total",
+		"Deliveries/pickups confirmed by the courier panel's own actions.",
+		map[string]string{"action": "delivery"})
+	s.log.Info("courier confirmed delivery",
+		obs.KeyEvent, "api.courier_confirmed",
+		obs.KeyCourierID, id,
+		obs.KeyRequestID, obs.RequestID(r.Context()),
+		obs.SimTime(now),
+	)
+	payload, ok := s.buildCourierDetail(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown courier %q", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 type configPayload struct {

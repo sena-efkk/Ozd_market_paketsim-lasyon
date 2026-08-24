@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<title>Kurye Paneli — Özdilek Bursa</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+  /* Same palette as the manager dashboard (web/index.html), on purpose: this is
+     the other half of the same product, not a different app. */
+  :root{
+    --bg:#0b1220; --panel:#111a2e; --panel-2:#0e1626; --border:#243046;
+    --text:#e8ecf4; --muted:#8a95ab; --accent:#4f8cff; --good:#33c17a;
+    --warn:#e8b93f; --bad:#e5545f;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+    background:var(--bg);color:var(--text)}
+  body{padding:16px;max-width:460px;margin:0 auto 40px}
+
+  h1{font-size:16px;margin:0 0 2px}
+  .sub{font-size:12px;color:var(--muted);margin:0 0 16px}
+
+  select{
+    background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;
+    padding:9px 10px;font-size:14px;width:100%;
+  }
+
+  .conn-error{
+    font-size:12px;color:var(--bad);background:var(--panel-2);border:1px solid var(--bad);
+    border-radius:8px;padding:10px 12px;margin-top:10px;line-height:1.6;
+  }
+  .conn-error code{background:var(--bg);border-radius:4px;padding:1px 4px;color:var(--text)}
+
+  .plate-line{font-size:12.5px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
+  .plate-line b{color:var(--text);background:var(--panel-2);border:1px solid var(--border);
+    border-radius:5px;padding:1px 7px;letter-spacing:.03em}
+
+  .state-badge{
+    display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;
+    background:var(--panel-2);border:1px solid var(--border);border-radius:20px;padding:5px 12px;margin-top:10px;
+  }
+  .state-badge .dot{width:9px;height:9px;border-radius:50%}
+
+  .card{
+    background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:14px;margin-top:14px;
+  }
+  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px}
+  .job-branch{font-size:17px;font-weight:700}
+  .job-meta{font-size:12.5px;color:var(--muted);margin-top:4px;line-height:1.6}
+  .job-meta b{color:var(--text)}
+  .job-late{color:var(--bad) !important;font-weight:700}
+
+  .cold-warning{
+    font-size:12.5px;font-weight:600;background:rgba(232,185,63,.12);border:1px solid var(--warn);
+    color:var(--warn);border-radius:8px;padding:7px 10px;margin-top:10px;
+  }
+  .items{margin-top:10px;display:flex;flex-direction:column;gap:3px}
+  .items .item-row{display:flex;font-size:12.5px;color:var(--text);padding:3px 0;
+    border-bottom:1px solid var(--border)}
+  .items .item-row:last-child{border-bottom:none}
+  .items .item-row .qty{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+  .note, .address{
+    font-size:12.5px;margin-top:10px;padding:8px 10px;border-radius:8px;line-height:1.5;
+    background:var(--panel-2);border:1px solid var(--border);color:var(--text);
+  }
+  .payment{
+    font-size:13px;font-weight:700;margin-top:10px;padding:9px 11px;border-radius:8px;
+    display:flex;justify-content:space-between;align-items:center;
+  }
+  .payment.paid{background:rgba(51,193,122,.12);border:1px solid var(--good);color:var(--good)}
+  .payment.cod{background:rgba(232,185,63,.12);border:1px solid var(--warn);color:var(--warn)}
+  .payment .amount{font-variant-numeric:tabular-nums}
+  .order-block + .order-block{margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
+
+  /* order-block is a <details> element: the branch/order-id line is the
+     always-visible <summary> (the "buton" the courier taps), everything else
+     -- items, note, address, payment, why-this-assignment -- is the
+     collapsible body. Expand state is tracked in JS (expandedOrders) and
+     re-applied on every poll's re-render, since innerHTML is rebuilt each time. */
+  details.order-block summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px}
+  details.order-block summary::-webkit-details-marker{display:none}
+  .order-summary-meta{margin-left:auto;color:var(--muted);font-size:11.5px;display:flex;align-items:center;gap:6px}
+  .chevron{color:var(--muted);font-size:11px;transition:transform .15s}
+  details[open].order-block .chevron{transform:rotate(90deg)}
+  .order-detail{margin-top:2px}
+  .bag-line{font-size:12.5px;color:var(--muted);margin-top:8px}
+
+  .decision-mini{
+    font-size:12px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);color:var(--muted);line-height:1.6;
+  }
+  .decision-mini b{color:var(--text)}
+  .feed-terms{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+  .feed-terms .term{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:2px 7px;
+    font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .feed-terms .term b{color:var(--text);font-weight:700}
+  .feed-raw{margin-top:7px;font-size:10.5px;color:var(--muted)}
+  .feed-raw summary{cursor:pointer;color:var(--accent);list-style:none;display:inline}
+  .feed-raw summary::-webkit-details-marker{display:none}
+  .feed-raw summary:hover{text-decoration:underline}
+  .feed-raw .raw-text{color:var(--muted)}
+
+  .directions{
+    display:inline-flex;align-items:center;gap:6px;margin-top:10px;font-size:12.5px;
+    color:var(--accent);text-decoration:none;font-weight:600;
+  }
+  .directions:hover{text-decoration:underline}
+
+  /* Manifest: identical styling to the manager dashboard's per-courier order
+     list (web/index.html's .manifest), so a stop that's green/yellow there
+     means exactly the same thing here. */
+  .manifest{display:flex;flex-direction:column;gap:4px;margin-top:4px;font-variant-numeric:tabular-nums}
+  .manifest .stop{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);padding:6px 4px}
+  .manifest .stop .n{
+    width:22px;height:22px;border-radius:50%;background:var(--panel-2);border:1px solid var(--border);
+    display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex:0 0 auto;
+  }
+  .manifest .stop.done{opacity:.55;text-decoration:line-through}
+  .manifest .stop.done .n{background:var(--good);border-color:var(--good);color:#0b1220;text-decoration:none}
+  .manifest .stop.current{color:var(--text);font-weight:600}
+  .manifest .stop.current .n{background:var(--warn);border-color:var(--warn);color:#0b1220}
+  .manifest .stop .oid{font-weight:600}
+
+  .complete-btn{
+    width:100%;margin-top:18px;padding:16px;font-size:16px;font-weight:700;border-radius:12px;border:none;
+    background:var(--good);color:#0b1220;cursor:pointer;
+  }
+  .complete-btn:disabled{background:var(--panel-2);color:var(--muted);cursor:not-allowed}
+  .complete-btn:active:not(:disabled){transform:scale(.98)}
+
+  .empty{color:var(--muted);font-size:13px;text-align:center;padding:30px 0}
+
+  .toast{
+    position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:6;
+    background:var(--panel);border:1px solid var(--accent);color:var(--text);
+    padding:10px 16px;border-radius:10px;font-size:13px;opacity:0;transition:opacity .25s;pointer-events:none;
+    max-width:calc(100% - 32px);text-align:center;
+  }
+  .toast.show{opacity:1}
+
+  .caveat{
+    font-size:10.5px;color:var(--muted);text-align:center;margin-top:22px;line-height:1.6;
+  }
+</style>
+</head>
+<body>
+
+<h1>🚴 Kurye Paneli</h1>
+<div class="sub">Özdilek Bursa — Kurye Atama Simülasyonu</div>
+
+<select id="courierSelect"></select>
+<div class="conn-error" id="connError" style="display:none">
+  ⚠️ Sunucuya bağlanılamıyor. Dashboard (<code>cmd/api</code>) çalışmıyor
+  olabilir, ya da bu sayfa <code>http://localhost:8080/courier.html</code>
+  yerine dosya olarak açılmış olabilir. <code>.\scripts\start.ps1</code> ile
+  başlatıp bu sayfayı o adresten aç.
+</div>
+<div class="plate-line" id="plateLine"></div>
+<div class="state-badge" id="stateBadge"><span class="dot"></span><span id="stateLabel">—</span></div>
+
+<div id="content"></div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const STATE_COLORS = {
+  idle: "#6b7688", to_branch: "#4f8cff", at_branch: "#e8b93f",
+  to_customer: "#33c17a", at_customer: "#e8b93f", returning: "#b06bff", off_shift: "#3a4256",
+};
+const STATE_LABELS = {
+  idle: "Boşta", to_branch: "Şubeye gidiyorum", at_branch: "Şubede topluyorlar",
+  to_customer: "Müşteriye gidiyorum", at_customer: "Teslim ediyorum",
+  returning: "Şubeye dönüyorum", off_shift: "Vardiya dışı",
+};
+
+// courierId comes from ?id=CR-01 in the URL, or the first courier once the
+// roster loads. This IS the "basit demo" identity model that was chosen over
+// real login: whoever has the link for a courier id acts as that courier --
+// fine for a staj/demo, not for a real deployment (see README).
+let courierId = new URLSearchParams(location.search).get('id') || '';
+let polling = null;
+
+// collapsedOrders tracks which order blocks the courier has explicitly
+// closed. Everything is OPEN by default -- the point of making the order-id
+// line a tappable <summary> is to let a multi-order pickup manifest be
+// decluttered once reviewed, not to hide delivery-critical info (items,
+// payment, address) that used to always be visible. content.innerHTML is
+// rebuilt from scratch on every poll (every ~1s), so tracking state here is
+// what makes a manual collapse survive across polls instead of reopening
+// itself on the very next refresh.
+const collapsedOrders = new Set();
+
+// TERM_LABELS mirrors web/index.html's own copy: the cost engine's internal
+// term names (internal/optimizer/engine.go / tour.go), translated for display.
+// Duplicated rather than shared on purpose -- this project is deliberately
+// single-file-per-page with no build step, so there is no module system to
+// share it through.
+const TERM_LABELS = {
+  customer_wait: "Müşteri bekleme",
+  lateness: "Gecikme cezası",
+  courier_distance: "Kurye mesafesi",
+  courier_idle: "Kurye bekleme (şubede)",
+  branch_load: "Şube yoğunluğu",
+  queue_wait_info: "Sırada bekleme (bilgi)",
+  handover_info: "Teslim süresi (bilgi)",
+};
+
+// loadRoster fetches ONLY the id list (GET /api/couriers), never the manager
+// dashboard's /api/state -- a courier's own screen has no business seeing the
+// full operation (other couriers, branches, KPIs, decisions). The picker below
+// stands in for real per-courier login (see the caveat text at the bottom of
+// this page); it must not become a side door into the admin view.
+async function loadRoster() {
+  const sel = document.getElementById('courierSelect');
+  try {
+    const r = await fetch('/api/couriers');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const ids = await r.json();
+    if (!courierId && ids.length) courierId = ids[0];
+    sel.innerHTML = ids.map(id => `<option value="${id}"${id === courierId ? ' selected' : ''}>${id}</option>`).join('')
+      || '<option value="">(kayıtlı kurye yok)</option>';
+    document.getElementById('connError').style.display = 'none';
+  } catch (e) {
+    // Distinguish "server unreachable" from "zero couriers" -- both used to
+    // render as the same blank dropdown, which is exactly the confusion that
+    // prompted this: a closed dashboard and a genuinely empty fleet looked
+    // identical. Only the connection-error case is worth surfacing here; a
+    // real 200 OK with an empty array already gets its own "(kayıtlı kurye
+    // yok)" option above.
+    sel.innerHTML = '<option value="">(bağlanılamadı)</option>';
+    document.getElementById('connError').style.display = 'block';
+  }
+}
+
+function fmtMin(ms) {
+  const m = Math.round(ms / 60000);
+  if (m <= 0) return "şimdi";
+  if (m < 60) return `${m} dk`;
+  return `${Math.floor(m / 60)}sa ${m % 60}dk`;
+}
+
+function directionsURL(dest) {
+  return `https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}`;
+}
+
+const PAYMENT_LABELS = {
+  online_paid: { cls: 'paid', text: '✅ Ödendi (online)' },
+  cod_card:    { cls: 'cod',  text: '💳 Kapıda Kredi Kartı — POS yanınızda olsun' },
+  cod_cash:    { cls: 'cod',  text: '💵 Kapıda Nakit' },
+};
+
+// renderDecisionMini shows the dispatch engine's OWN audit record for why this
+// order landed here -- the exact Decision the manager dashboard's "Son
+// Kararlar" feed already renders (see web/index.html's feedItemHTML), reused
+// here per-order instead of as a scrolling feed.
+function renderDecisionMini(d) {
+  if (!d || !d.chosen) {
+    return `<div class="decision-mini"><b>Neden bu şekilde atandı:</b> Beklemede — henüz uygun kurye/şube bulunamadı.</div>`;
+  }
+  const c = d.chosen;
+  const topTerms = (c.terms || [])
+    .filter(t => t.contribution)
+    .sort((a, b) => b.contribution - a.contribution)
+    .slice(0, 3);
+  const termsHtml = topTerms.length
+    ? `<div class="feed-terms">${topTerms.map(t =>
+        `<span class="term">${TERM_LABELS[t.name] || t.name} <b>${Math.round(t.contribution)}</b></span>`
+      ).join('')}</div>`
+    : '';
+  return `<div class="decision-mini">
+    <b>Neden bu şekilde atandı:</b> ${escapeHtml(c.branchName)} şubesi, ${c.courierId} kuryesi (skor ${Math.round(c.total)})
+    ${termsHtml}
+    <details class="feed-raw"><summary>Ham açıklama (İngilizce)</summary><span class="raw-text">${escapeHtml(d.summary)}</span></details>
+  </div>`;
+}
+
+// renderOrderBlock builds one order's delivery brief: items, cold-chain
+// handling warning, bag-count estimate, delivery note, address detail,
+// payment, and why the dispatcher chose this branch/courier -- everything a
+// real market courier app shows so a basket can be verified against what was
+// actually handed over at the branch.
+//
+// It is a <details> element: the branch-name/order-id line is the always
+// visible <summary> -- the "buton" a courier taps -- and everything else is
+// the collapsible body, so a multi-stop pickup manifest stays scannable
+// instead of dumping every item of every basket at once. withDirections is
+// false on that at-branch manifest (several orders at once, no single
+// destination to point at yet).
+function renderOrderBlock(o, withDirections) {
+  const items = (o.items || []).map(it =>
+    `<div class="item-row"><span>${escapeHtml(it.name)}</span><span class="qty">x${it.qty}</span></div>`
+  ).join('');
+
+  const pay = PAYMENT_LABELS[o.paymentMethod];
+  const payHtml = pay ? `<div class="payment ${pay.cls}"><span>${pay.text}</span>${
+    o.totalTry ? `<span class="amount">${o.totalTry.toFixed(2)} ₺</span>` : ''}</div>` : '';
+
+  const open = collapsedOrders.has(o.id) ? '' : ' open';
+
+  return `<details class="order-block" data-oid="${o.id}"${open}>
+    <summary>
+      <span class="chevron">▶</span>
+      <span class="job-branch">${escapeHtml(o.branchName || o.branchId || '')}</span>
+      <span class="order-summary-meta">${o.id}${o.coldWarning ? ' · ❄️' : ''}</span>
+    </summary>
+    <div class="order-detail">
+      ${o.coldWarning ? `<div class="cold-warning">${escapeHtml(o.coldWarning)}</div>` : ''}
+      <div class="bag-line">📦 Tahmini <b>${o.bagCount}</b> poşet/kutu teslim alınacak</div>
+      <div class="items">${items}</div>
+      ${o.deliveryNote ? `<div class="note">📝 <b>Not:</b> ${escapeHtml(o.deliveryNote)}</div>` : ''}
+      ${o.addressDetail ? `<div class="address">🏠 ${escapeHtml(o.addressDetail)}</div>` : ''}
+      ${payHtml}
+      ${withDirections ? `<a class="directions" href="${directionsURL(o.dest)}" target="_blank" rel="noopener">📍 Yol tarifi al</a>` : ''}
+      ${renderDecisionMini(o.decision)}
+    </div>
+  </details>`;
+}
+
+function renderEmpty(msg) {
+  document.getElementById('content').innerHTML = `<div class="empty">${msg}</div>`;
+}
+
+function render(d) {
+  document.getElementById('plateLine').innerHTML = d.courier.plate
+    ? `Aracın: <b>${escapeHtml(d.courier.plate)}</b>` : '';
+
+  const badge = document.getElementById('stateBadge');
+  const state = d.courier.state;
+  badge.querySelector('.dot').style.background = STATE_COLORS[state] || '#fff';
+  document.getElementById('stateLabel').textContent = STATE_LABELS[state] || state;
+
+  const content = document.getElementById('content');
+
+  if (!d.orders || d.orders.length === 0) {
+    content.innerHTML = `<div class="card"><div class="empty">Şu an taşıdığın bir sipariş yok. Yeni bir iş atandığında burada görünecek.</div></div>`;
+    const btn = document.getElementById('completeBtn');
+    if (btn) btn.remove();
+    currentButtonRole = null;
+    return;
+  }
+
+  const now = new Date(d.now).getTime();
+  const atBranch = d.courier.state === 'at_branch';
+  let html;
+
+  if (atBranch) {
+    // "En başında şubeye geldiğinde aldığı siparişlerin listesini görsün": the
+    // full pickup manifest, every basket at once, before a single "current"
+    // stop is even meaningful yet -- that only exists once the tour departs.
+    const readyAt = d.pickupReadyAt ? new Date(d.pickupReadyAt).getTime() : null;
+    const waiting = readyAt !== null && now < readyAt;
+    html = `<div class="card">
+      <h2>Şubede — Aldığın Sipariş${d.orders.length > 1 ? 'ler' : ''} (${d.orders.length})</h2>
+      ${d.orders.map(o => renderOrderBlock(o, false)).join('')}
+      ${waiting ? `<div class="job-meta" style="margin-top:12px">⏳ Toplanıyor... <b>${fmtMin(readyAt - now)}</b> kaldı</div>` : ''}
+    </div>`;
+  } else {
+    // The stop actually being delivered right now -- on a tour this is
+    // whichever one tour.stops marks current; off a tour it is simply the one
+    // order this courier has.
+    const current = d.orders.find(o => !d.tour || d.tour.stops.find(s => s.orderId === o.id)?.current) || d.orders[0];
+    const promiseBy = new Date(current.promiseBy).getTime();
+    const lateClass = promiseBy < now ? ' job-late' : '';
+    const timeLabel = promiseBy < now
+      ? `sözden ${fmtMin(now - promiseBy)} GEÇ`
+      : `sözden ${fmtMin(promiseBy - now)} önce`;
+
+    html = `<div class="card">
+      <h2>Şu anki iş</h2>
+      ${renderOrderBlock(current, true)}
+      <div class="job-meta" style="margin-top:8px">
+        Söz saati: <b>${new Date(current.promiseBy).toLocaleTimeString('tr-TR', {hour:'2-digit', minute:'2-digit'})}</b>
+        · <span class="${lateClass}">${timeLabel}</span>
+      </div>
+    </div>`;
+  }
+
+  if (d.tour && d.tour.stops && d.tour.stops.length > 1) {
+    html += `<div class="card"><h2>Turun tamamı (${d.tour.stops.length} durak)</h2><div class="manifest">` +
+      d.tour.stops.map((s, i) => {
+        const cls = s.done ? 'done' : (s.current ? 'current' : '');
+        const tag = s.done ? 'teslim edildi' : (s.current ? 'şimdi bu siparişe gidiyorum' : 'sırada');
+        return `<div class="stop ${cls}"><span class="n">${i + 1}</span><span class="oid">${s.orderId}</span><span style="margin-left:auto">${tag}</span></div>`;
+      }).join('') + `</div></div>`;
+  }
+
+  content.innerHTML = html;
+  if (atBranch) {
+    updateButton(d.canConfirmPickup, 'Siparişleri Aldım, Yola Çıkıyorum', confirmPickup);
+  } else {
+    updateButton(d.canComplete, 'Teslim Ettim', completeStop);
+  }
+}
+
+// updateButton re-creates the action button whenever its role changes
+// (pickup-confirm vs delivery-complete) rather than just toggling text, so a
+// stale onclick from the previous role can never fire on the wrong endpoint.
+let currentButtonRole = null;
+function updateButton(enabled, label, onClick) {
+  let btn = document.getElementById('completeBtn');
+  if (!btn || currentButtonRole !== label) {
+    if (btn) btn.remove();
+    btn = document.createElement('button');
+    btn.id = 'completeBtn';
+    btn.className = 'complete-btn';
+    btn.textContent = label;
+    btn.onclick = onClick;
+    document.getElementById('content').after(btn);
+    currentButtonRole = label;
+  }
+  btn.disabled = !enabled;
+}
+
+async function postCourierAction(path, successMsg) {
+  const btn = document.getElementById('completeBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`/api/courier/${encodeURIComponent(courierId)}/${path}`, {method: 'POST'});
+    if (!r.ok) {
+      const e = await r.json().catch(() => ({error: 'bilinmeyen hata'}));
+      showToast('Olmadı: ' + e.error);
+      if (btn) btn.disabled = false;
+      return;
+    }
+    showToast(successMsg);
+    render(await r.json());
+  } catch (e) {
+    showToast('Bağlantı hatası, tekrar dene.');
+    if (btn) btn.disabled = false;
+  }
+}
+
+function completeStop() { postCourierAction('complete', '✓ Teslimat kaydedildi.'); }
+function confirmPickup() { postCourierAction('confirm-pickup', '✓ Siparişler alındı, yola çıkıldı.'); }
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+function escapeHtml(s) { return (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+async function poll() {
+  if (!courierId) return;
+  try {
+    const r = await fetch(`/api/courier/${encodeURIComponent(courierId)}`);
+    if (r.status === 404) { renderEmpty('Bu kurye bulunamadı. Panel yeniden başlatılmış olabilir.'); return; }
+    render(await r.json());
+  } catch (e) { /* transient; next poll retries */ }
+}
+
+document.getElementById('courierSelect').onchange = (e) => {
+  courierId = e.target.value;
+  history.replaceState(null, '', `?id=${encodeURIComponent(courierId)}`);
+  poll();
+};
+
+// Tracks which order blocks are open into expandedOrders (see its own doc),
+// so re-rendering on the next poll doesn't collapse what the courier just
+// tapped open. Capture phase because the native `toggle` event on <details>
+// does not bubble in every browser -- listening on the ancestor in capture
+// mode catches it regardless.
+document.getElementById('content').addEventListener('toggle', (e) => {
+  const el = e.target.closest && e.target.closest('details.order-block');
+  if (!el) return;
+  if (el.open) collapsedOrders.delete(el.dataset.oid);
+  else collapsedOrders.add(el.dataset.oid);
+}, true);
+
+(async () => {
+  await loadRoster();
+  await poll();
+  setInterval(poll, 1000);
+  setInterval(loadRoster, 8000); // keeps the dropdown fresh across a dashboard reset
+})();
+</script>
+
+<div class="caveat" id="caveatText">
+  Bu bir simülasyon paneli — gerçek GPS yerine simüle edilmiş kurye hareketi
+  kullanılır. Kimlik doğrulama yok (üstteki listeden istediğin kuryeyi
+  seçebilirsin) — bu bilinçli bir demo kısıtı, gerçek kullanımda her kurye
+  kendi hesabıyla girer.
+</div>
+</body>
+</html>

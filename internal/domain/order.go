@@ -51,6 +51,13 @@ type OrderLine struct {
 	Category Category `json:"category"`
 }
 
+// Payment method labels for Order.PaymentMethod.
+const (
+	PaymentOnlinePaid = "online_paid" // already paid, courier collects nothing
+	PaymentCODCard    = "cod_card"    // courier must bring a POS terminal
+	PaymentCODCash    = "cod_cash"    // courier must bring change
+)
+
 // Order is a customer basket to be picked at a branch and delivered.
 type Order struct {
 	ID     string      `json:"id"`
@@ -76,6 +83,34 @@ type Order struct {
 	// dispatcher simply failed to reach in time. Without the distinction a data
 	// limitation reads as a policy failure.
 	DropReason string `json:"dropReason,omitempty"`
+
+	// --- courier-panel flavour fields ---------------------------------------
+	//
+	// These four exist purely so the courier-facing panel has something
+	// concrete to show for "what does a real delivery brief look like" -- none
+	// of them are measured, none feed the cost model, and no dispatch decision
+	// reads them. They are drawn from an INDEPENDENT random stream (see
+	// sim.Demand's flavor field), deliberately separate from the stream that
+	// drives Dest/Lines/PromiseBy: mixing them would perturb the order stream
+	// every measured finding in this project is computed against, for a purely
+	// cosmetic reason. See TestPolicyDoesNotPerturbDemand for the existing
+	// version of that guarantee this follows the same reasoning as.
+
+	// DeliveryNote is a courier instruction like "zili çalmayın, bebek uyuyor" --
+	// synthetic flavour text, not a real customer's request.
+	DeliveryNote string `json:"deliveryNote,omitempty"`
+
+	// AddressDetail is synthetic floor/apartment/doorbell/site-entry-code text.
+	// It has NO connection to any real geocoded address: Dest is a randomly
+	// sampled point inside a demand zone (see data/demand_zones.json), not a
+	// real street address, and this field must never be read as one.
+	AddressDetail string `json:"addressDetail,omitempty"`
+
+	// PaymentMethod is how the order is settled: "online_paid", "cod_card", or
+	// "cod_cash". TotalTRY is the basket total behind it, priced from
+	// data/skus.json's synthetic priceTry field (see that file's _priceNote).
+	PaymentMethod string  `json:"paymentMethod,omitempty"`
+	TotalTRY      float64 `json:"totalTry,omitempty"`
 }
 
 // ItemCount is the total units in the basket; it drives picking time.
