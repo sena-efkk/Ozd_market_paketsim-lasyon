@@ -136,6 +136,38 @@ istek başarısız olurdu. İkisi de gerçek sunucuya karşı test edilirken
 yakalandı; sahte (`httptest`) sunucuyla yazılan birim testleri her ikisini de
 şimdi regresyon olarak sabitliyor.
 
+### Üçüncü seçenek: Google Routes API (gerçek canlı trafik)
+
+```bash
+export GOOGLE_MAPS_API_KEY="kendi-anahtarın"   # ASLA bir dosyaya yazma, ASLA commit'leme
+go run ./cmd/sim -route google -sweep 6,8,12,16,20,24,28,32 -hours 4
+go run ./cmd/api -route google
+```
+
+Anahtar **yalnızca** ortam değişkeninden okunur (`routing.GoogleAPIKeyEnv`) —
+kodda hiçbir varsayılan değer, config alanı veya CLI bayrağı yok. Bu depo
+public; bir anahtarı dosyaya yazmak, push'tan saniyeler sonra dünyaya açık
+etmek demektir. Anahtar yoksa süreç net bir hatayla başlamayı reddeder.
+
+OSRM'den farkı: OSRM'in kendi trafik verisi yok, biz üstüne kendi saat-dilimi
+tablomuzu uyguluyoruz. Google'ın `computeRoutes` (TRAFFIC_AWARE) çağrısı aynı
+rota için hem `duration` (trafikli) hem `staticDuration` (serbest akış) döner —
+bu ikisinin **oranı gerçek, ölçülmüş bir tıkanıklık katsayısı**, elle ayarlanmış
+tahmin değil. Bu oran kendi hız varsayımımızın üzerine uygulanıyor, Google'ın
+kendi (otomobil hızını varsayan) süresi değil — OSRM'de aynı sebeple aynı
+şeyi yaptık.
+
+Bir noktayı örnekle doğruladık (Nilüfer Merkez → Osmangazi Merkez, 18:00):
+Google'ın gerçek gecikme oranı bu rota için **~1.13x** çıktı, bizim elle
+ayarladığımız tablo ise aynı saat için **×1.65** varsayıyor — tablomuz bu rota
+için olduğundan belirgin şekilde kötümser. Tek nokta, genelleme yapılamaz, ama
+kendi varsayımımızı sorgulamak için değerli bir veri noktası.
+
+**Dürüstlük notu:** "Canlı" trafik, yakın zamanlı kalkışlar için gerçekten
+canlıdır; günler/haftalar sonrasına düşen kalkışlar için Google'ın kendi
+**tahminî** (geçmiş desen bazlı) modeline döner — bu da `Provenance.Warnings()`
+çıktısında ayrıca etiketlenmiş durumda.
+
 ## Canlı dashboard
 
 ```bash
