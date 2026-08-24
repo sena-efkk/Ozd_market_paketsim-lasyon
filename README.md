@@ -49,17 +49,17 @@ go run ./cmd/sim -sweep 6,8,12,16,20,24,28,32 -hours 4
 
 | Kurye | Doluluk | greedy zamanında | batched zamanında | fark | greedy p90 | batched p90 |
 |---:|---:|---:|---:|---:|---:|---:|
-| 6  | 91% | 5.2% | 29.7% | **+24.5** | 138.0 dk | 40.4 dk |
-| 8  | 88% | 7.7% | 38.1% | **+30.3** | 119.1 dk | 42.8 dk |
-| 12 | 88% | 14.2% | 52.3% | **+38.1** | 115.3 dk | 43.6 dk |
-| 16 | 81% | 17.4% | 58.1% | **+40.6** | 98.6 dk | 50.7 dk |
-| 20 | 78% | 32.9% | 63.2% | **+30.3** | 76.8 dk | 55.7 dk |
-| 24 | 67% | 76.1% | 76.1% | 0.0 | 41.6 dk | 45.1 dk |
-| 28 | 59% | 80.6% | 83.9% | +3.2 | 41.7 dk | 38.6 dk |
-| 32 | 51% | 86.5% | 83.9% | -2.6 | 36.6 dk | 37.8 dk |
+| 6  | 86% | 3.9% | 28.4% | **+24.5** | 134.7 dk | 43.1 dk |
+| 8  | 86% | 7.1% | 38.7% | **+31.6** | 114.7 dk | 40.9 dk |
+| 12 | 85% | 9.7% | 47.7% | **+38.1** | 114.9 dk | 45.3 dk |
+| 16 | 81% | 18.1% | 58.7% | **+40.6** | 104.5 dk | 45.3 dk |
+| 20 | 76% | 32.3% | 61.9% | **+29.7** | 79.1 dk | 49.7 dk |
+| 24 | 69% | 63.9% | 70.3% | +6.5 | 52.0 dk | 47.2 dk |
+| 28 | 60% | 81.3% | 80.0% | -1.3 | 42.1 dk | 42.8 dk |
+| 32 | 53% | 83.2% | 76.8% | -6.5 | 41.6 dk | 44.3 dk |
 
 **Batching sabit olarak "daha iyi" değil — filo doluluğuna göre yön değiştiren
-bir etki.** Kesişim noktası ~%67 doluluk civarında:
+bir etki.** Kesişim noktası ~%63 doluluk civarında:
 
 - **Doluluk düşükken (filo boşken) greedy kazanır.** 90 saniyelik toplu pencere
   saf gecikme maliyeti; çözülecek bir çekişme yoksa karşılığı da yok.
@@ -67,20 +67,22 @@ bir etki.** Kesişim noktası ~%67 doluluk civarında:
   kaynağa dönüştüğünde, greedy'nin "ilk gelen kuryeyi kapar" davranışı sonraki
   siparişi kilitliyor; Hungarian algoritması ile global atama bunu önlüyor.
 - **En çarpıcı fark ortalamada değil, kuyrukta (p90'da).** Taranan aralıkta
-  greedy'nin p90'ı 101 dakika oynarken (37→138 dk) batched'in p90'ı sadece 18
-  dakika oynuyor (37→56 dk) — yüke duyarlılıkta ~6 kat fark. Batching bir hız
+  greedy'nin p90'ı 93 dakika oynarken (42→135 dk) batched'in p90'ı sadece 9
+  dakika oynuyor (41→50 dk) — yüke duyarlılıkta ~10 kat fark. Batching bir hız
   değil, bir **istikrar** mekanizması: müşterinin fark ettiği en kötü durum
   performansı.
 
-> Bu sayılar iki kez **yeniden ölçüldü**: önce gerçek şube koordinatları
+> Bu sayılar üç kez **yeniden ölçüldü**: önce gerçek şube koordinatları
 > geldikten sonra talep bölgeleri düzeltildiğinde, sonra soğuk zincir kısıtı
-> eklendiğinde. Kesişim sırasıyla ~%68 → ~%59 → ~%67 olarak raporlandı; bulgunun
-> yönü ve büyüklük mertebesi her seferinde korundu. Coğrafya düzeltmesinin sebebi:
-> talep bölgeleri eski placeholder koordinatlara göre yazılmıştı ve gerçek
-> coğrafyada 7 şubenin 4'ü hiçbir bölgeye ulaşamıyordu — BR-01 tek başına
-> neredeyse tüm siparişleri kazanıyor, motorun seçeceği bir şey kalmıyordu.
-> Bulgunun yönü ve büyüklüğü korundu, hatta mutlak fark büyüdü. Detay:
-> `data/demand_zones.json` içindeki `_rewriteReason`.
+> eklendiğinde, sonra 2026-08-24'te iki şubenin (BR-04, BR-07) koordinatı
+> OpenStreetMap geocoding'e karşı doğrulanıp gerçek konumuna taşındığında
+> (BR-04 2.1km, BR-07 3.9km hatalıydı — ikincisi kendi 4km servis
+> yarıçapından bile büyük bir hataydı). Kesişim sırasıyla ~%68 → ~%59 → ~%67 →
+> **~%63** olarak raporlandı; bulgunun yönü ve büyüklük mertebesi her
+> seferinde korundu. İlk düzeltmenin sebebi: talep bölgeleri eski placeholder
+> koordinatlara göre yazılmıştı ve gerçek coğrafyada 7 şubenin 4'ü hiçbir
+> bölgeye ulaşamıyordu. Detay: `data/demand_zones.json` içindeki
+> `_rewriteReason`, `data/branches.json` içindeki `_verifiedNote`.
 
 Operasyonel sonuç: sabit bir batching penceresi yerine **yük-uyarlamalı bir
 pencere** (doluluk düşükken ~0, yükseldikçe genişleyen) doğru tasarım.
@@ -89,6 +91,15 @@ Bu bulgu `internal/sim/scenario_test.go` içinde iki testle sabitlenmiş
 (`TestBatchedWinsUnderContention`, `TestGreedyWinsWhenFleetIsIdle`) — biri
 kazanma, biri kaybetme koşulunu doğruluyor. Sadece "kazandığını" test etmek bir
 ölçüm aracını değil, bir iddiayı doğrular; ikisi birden gerçek bir bulgu olur.
+
+> **Güncelleme bekleyen tablolar:** Aşağıdaki OSRM/Google karşılaştırması ve
+> "Çok duraklı tur" ölçüm tabloları, 2026-08-24'teki şube koordinatı
+> düzeltmesinden (BR-04/BR-07) **önce** ölçüldü. Docker'daki OSRM konteyneri şu
+> an ayakta değil ve Google anahtarı bu oturumda yok, o yüzden şimdilik
+> yeniden koşturamadım. Manşet bulgunun yönü (batching kazanıyor, kesişim var,
+> istikrar farkı büyük) OSRM/analytic arasında zaten %2 farkla aynı çıkmıştı,
+> bu yeni coğrafyada da öyle kalması beklenir — ama sayılar tazelenene kadar
+> **tahmini**, ölçülmüş değil olarak okunmalı.
 
 ## Gerçek yol geometrisi (OSRM) — bulguyu doğruladı, değiştirmedi
 
@@ -148,6 +159,16 @@ Anahtar **yalnızca** ortam değişkeninden okunur (`routing.GoogleAPIKeyEnv`) �
 kodda hiçbir varsayılan değer, config alanı veya CLI bayrağı yok. Bu depo
 public; bir anahtarı dosyaya yazmak, push'tan saniyeler sonra dünyaya açık
 etmek demektir. Anahtar yoksa süreç net bir hatayla başlamayı reddeder.
+
+**Her terminalde elle `export`/`$env:` yazmak istemiyorsan** (PowerShell):
+```powershell
+Copy-Item .env.example .env    # bir kere: kendi anahtarını .env'ye yaz
+. .\scripts\loadenv.ps1        # her yeni terminalde bir kere -- başındaki ". " şart
+go run ./cmd/api -route google
+```
+`.env` `.gitignore`'da — asla commit edilmez, asla push'lanmaz. `loadenv.ps1`
+sadece hangi değişkenlerin set edildiğini yazar, değerlerini hiçbir zaman
+ekrana basmaz.
 
 OSRM'den farkı: OSRM'in kendi trafik verisi yok, biz üstüne kendi saat-dilimi
 tablomuzu uyguluyoruz. Google'ın `computeRoutes` (TRAFFIC_AWARE) çağrısı aynı
@@ -222,6 +243,175 @@ kurye vardiyası bitişiyle donup kalmaması. Ölçüm bu dosyadan değil `cmd/s
   gerçek hız 150x olsa bile "30x" vurgulu görünüyordu. Bu kontrol anlık
   uygulandığı (restart gerekmiyor) için tam tersi çözüm doğru: her pollde
   sunucudan senkronize edilir hale getirildi.
+
+### Haritanın kendisi: Google Maps (opsiyonel), yoksa OpenFreeMap
+
+Dashboard'un temel harita katmanı (`MapLibre GL + OpenFreeMap`) hâlâ **varsayılan
+ve anahtar gerektirmez**. İstenirse haritanın kendisi de Google Maps'in gerçek
+görsel stiliyle çizilebilir:
+
+```bash
+export GOOGLE_MAPS_JS_KEY="tarayıcıda-görünecek-ikinci-anahtar"
+go run ./cmd/api -route google
+```
+
+`GOOGLE_MAPS_JS_KEY` **`GOOGLE_MAPS_API_KEY`'den bilerek ayrı bir değişken.**
+Sunucu tarafındaki Routes API anahtarı hiçbir zaman tarayıcıya çıkmaz; bu
+anahtar ise `GET /api/config` üzerinden bilerek tarayıcıya veriliyor, çünkü
+Google Maps JavaScript API'nin kendi güvenlik modeli anahtarı **gizli tutmak
+değil**, Cloud Console'da **HTTP-referrer kısıtlaması** koymaktır (örn.
+`http://localhost:8080/*`). İki farklı kullanım biçimi ("sunucudan çağır,
+kimseye gösterme" vs "tarayıcıya göm, ama sadece bu origin'den çalışsın") aynı
+anahtarda TEK bir "application restriction" ayarıyla birlikte doğru
+karşılanamıyor — bu yüzden iki ayrı anahtar, iki ayrı kısıtlama.
+
+Frontend `/api/config`'ten anahtar gelirse Google Maps'i, gelmezse (varsayılan)
+OpenFreeMap'i yükler — `web/index.html` içindeki `MAP` adaptörü ikisini de aynı
+arayüzün arkasında uygular (`createMarker`, `setRouteLine`, `flyTo`, ...), böyle
+kurye/şube/sipariş işaretleri ve seçili kuryenin rota çizgisi hangi sağlayıcı
+seçilirse seçilsin aynı kodla çiziliyor. Google tarafı Advanced Markers +
+`mapId: 'DEMO_MAP_ID'` kullanıyor — Google'ın kendi genel geliştirme kimliği,
+Cloud Console'da ayrı bir Map ID oluşturmadan çalışır, tek bedeli haritanın
+köşesinde küçük bir "for development purposes only" filigranı. Kalıcı/gerçek
+kullanımda Cloud Console → Map Management → Create Map ID ile ücretsiz gerçek
+bir kimlik alıp filigranı kaldırmak mümkün.
+
+## Çok duraklı tur (`bundled`) — ölçülen ödünç ve SLA bağımlılığı
+
+> Bu bölümdeki tablolar da 2026-08-24'teki şube koordinatı düzeltmesinden
+> önce ölçüldü, yukarıdaki notla aynı sebepten henüz yeniden koşturulmadı.
+> Aşağıdaki komutları çalıştırmak güncel sayıları verir; ödünç ilişkisinin
+> yönü (demetleme mesafeyi düşürür, geç teslimatı artırır, SLA'ya bağlıdır)
+> değişmesi beklenmez, sayılar değişir.
+
+```bash
+go run ./cmd/sim -policy bundled -hours 4 -couriers 6
+go run ./cmd/sim -policy bundled -stops 4 -handover 3m -hours 4 -couriers 6
+
+# Tekrarlanabilir ölçüm: üç politika × iki söz, tek komut, tek tabloda:
+go run ./cmd/sim -sweep 6,8,12,16,24,32 -hours 4 \
+  -policies greedy,batched,bundled -promise-sweep 45m,90m
+```
+
+Üçüncü politika: kurye tek şubeden birden fazla sepet alıp **optimal sırayla**
+dağıtıyor. Sıralama tam optimal — k durak için k! dizilimin hepsi deneniyor
+(`MaxStops=3` → 6 dizilim), sezgisel yok. Amaç fonksiyonu **mesafe değil**,
+projenin mevcut maliyet fonksiyonu; minimum mesafe sıralaması zincirin son
+durağını sistematik olarak yakıyor.
+
+`Greedy` ve `Batched` **hiç değişmedi** — regresyon çıpası birebir tutuyor
+(kesişim ~%67, p90 hareketi 101/18 dk). `bundled` yanlarına eklendi.
+
+### Ölçüm 1: demetleme ne kazandırıyor (4 saat, aynı tohum, söz 45 dk)
+
+| Kurye | Servis oranı (batched → bundled) | km/sipariş | Zamanında | p90 | Sipariş/tur |
+|---|---|---|---|---|---|
+| 6 | %31.0 → **%39.4** (+8.4) | 9.09 → **6.24** (−%31) | %29.7 → %9.0 | 40m → 84m | 2.36 |
+| 8 | %40.0 → **%52.3** (+12.3) | 9.17 → **5.99** (−%35) | %38.1 → %21.3 | 43m → 72m | 2.02 |
+| 12 | %56.1 → **%64.5** (+8.4) | 9.61 → **7.53** (−%22) | %52.3 → %36.1 | 44m → 83m | 1.74 |
+| 16 | %67.7 → **%70.3** (+2.6) | 10.44 → 9.38 | %58.1 → %51.6 | 51m → 63m | 1.33 |
+| 24 | %85.2 → %81.9 (−3.3) | 11.82 → 11.50 | %76.1 → %68.4 | 45m → 48m | 1.05 |
+| 32 | %87.1 → %82.6 (−4.5) | 12.63 → 13.13 | %83.9 → %80.0 | 38m → 43m | **1.00** |
+
+**Bulgu:** demetleme punktüaliteyi throughput'a takas ediyor. 8 kuryede
+**%12.3 daha fazla müşteriye hizmet** veriyor ve **%35 daha az yol** yapıyor,
+ama teslim ettiklerini çok daha geç teslim ediyor (p90 neredeyse iki katına
+çıkıyor), bu yüzden 45 dakikalık sözü çok daha sık kaçırıyor (%38.1 → %21.3).
+
+**Sipariş/tur sütunu, kendi kendini kalibre eden erteleme kredisinin çalıştığının
+kanıtı:** filo yetişmeye başladıkça 2.36'dan **tam 1.00'e** düşüyor. 32 kuryede
+politika demetlemeyi kendiliğinden kapatıyor, çünkü orada demetlemek yanlış
+olurdu. Bunun için bir eşik elle yazılmadı — kredi turun kendi durumundan
+türetiliyor (`ortalama tek-sipariş maliyeti × clamp(bekleyen/kurye − 1, 0, 3)`),
+filo pariteye geldiğinde tam sıfır oluyor.
+
+### Ölçüm 2: verdict SLA'ya bağlı — ve tersine dönüyor
+
+| Söz | Kurye | Zamanında (batched → bundled) | Servis oranı |
+|---|---|---|---|
+| 45 dk | 6 | %29.7 → %9.0 (**−20.7**) | %31.0 → %39.4 |
+| 45 dk | 12 | %52.3 → %36.1 (**−16.2**) | %56.1 → %64.5 |
+| **90 dk** | 6 | %31.0 → **%37.4** (**+6.4**) | %31.0 → %40.0 |
+| **90 dk** | 12 | %56.8 → **%61.3** (**+4.5**) | %56.8 → %63.9 |
+
+**Asıl bulgu bu.** Demetleme batching'den iyi ya da kötü değil — **teklif ettiğin
+söze bağlı.** 45 dakikalık ekspres sözde demetleme sözü ağır şekilde kırıyor
+(6 kuryede zamanında oranı üçte birine düşürüyor). 90 dakikalık sözde ise hem
+daha fazla müşteriye hizmet veriyor **hem de** sözü daha sık tutuyor.
+
+Dikkat çekici ikinci satır: 90 dakikada `batched`'ın zamanında oranı servis
+oranına **neredeyse eşit** (%31.0/%31.0, %56.8/%56.8) — teslim ettiği her şey
+zamanında, yani masada throughput bırakıyor. `bundled` o boşluğun bir kısmını
+topluyor, ama artık ücretsiz değil: her durak gerçek bir kapı teslim süresi
+(handover) ödüyor.
+
+Bu iki ölçüm ilk başta elle yazılmış PowerShell döngüleriyle üretildi;
+artık CLI'nin kendi özelliği (`-policies`, `-promise-sweep`) — yukarıdaki tek
+komut, üç politikayı iki söz süresinde tarayıp bu tabloların ikisini de tek
+seferde, aynı şube/kurye/tohum üzerinde üretiyor. `metrics.MultiSweep`
+(`internal/metrics/multisweep.go`), mevcut iki-politikalı `metrics.Sweep`'e
+(regresyon çıpası) hiç dokunmadan **ayrı bir tip** olarak eklendi — `-policies`
+ve `-promise-sweep` boş bırakılırsa çıktı eskisiyle birebir aynı kalıyor.
+
+**Bu sayılar, handover'ın simülatörde gerçekten yürütüldüğü düzeltmeden
+sonraki hâli** (bkz. aşağıdaki "sessizce yutulan gerçek hata"). Düzeltmeden
+önceki sürüm handover'ı maliyet modelinde fiyatlıyor ama simülatörde hiç
+beklemiyordu — her teslimat gerçekte olduğundan ~2 dakika daha erken
+bitiyordu ve demetleme olduğundan daha iyi görünüyordu. `etaErrorSec`
+(modelin kendi tutarlılık kontrolü) bunu yakaladı: düzeltmeden önce
+`bundled` çalışmalarında sistematik olarak ~-120 saniyeydi, artık tek
+saniyelik tick yuvarlamasına düştü.
+
+**Operasyonel sonuç:** demetlemenin kendi SLA katmanı olmalı. Gerçek market
+teslimatının "ekspres" ve "planlı slot" ayrımı yapmasının sebebi tam olarak bu;
+tek bir söz süresiyle iki politikayı aynı kefeye koymak yanlış soru.
+
+### Sessizce yutulan gerçek hata: handover fiyatlanıyor ama hiç beklenmiyordu
+
+Bağımsız bir kod incelemesi (agent) `internal/optimizer/tour.go`'nun handover'ı
+her durağın ETA'sına eklediğini (`done := arrive.Add(e.Tours.Handover)`), ama
+`internal/sim/runner.go`'nun kurye şubeye vardığı anda siparişi **anında**
+teslim edilmiş sayıp bir sonraki durağa geçtiğini buldu — `Handover` kelimesi
+simülatör kodunda hiç geçmiyordu. Sonuç: her `bundled` teslimatı, modelin
+kendi öngördüğünden sistematik olarak ~2 dakika (varsayılan handover süresi)
+erken bitiyordu, bunu doğrulayan ölçüm zaten kod içinde vardı ama okunmamıştı:
+`etaErrorSec` alanı (bkz. `finalizeDelivery`), "analytic sağlayıcıyla by
+construction sıfıra yakın olmalı" diye belgelenmiş bir tutarlılık kontrolü.
+
+Düzeltme: kuryeye şubedeki beklemeyi ayna eden yeni bir durum eklendi
+(`CourierAtCustomer`), kurye varışta hemen değil, handover süresi dolunca
+teslim ediyor (`waitForHandover`/`finalizeDelivery`). `Handover=0` olan
+Greedy/Batched için davranış birebir korunuyor (`if r.Engine.Tours.Handover
+<= 0` erken çıkışı) — yayınlanmış sayıları etkilemiyor. `bundled`'ın tüm
+ölçüm tabloları bu düzeltmeden sonraki değerlerle güncellendi.
+
+**Ders:** bir maliyet terimi eklemek onu simülatörde yürütmek değildir; ikisi
+ayrı yerlerde yaşıyor ve aralarındaki tutarlılık ancak `etaErrorSec` gibi bir
+çapraz kontrolle yakalanabiliyor — statik okuma ile fark edilmesi zor.
+
+### Tasarımda test yazarken bulunan iki gerçek hata
+
+- **`CostPerOrder` gerekçesi tersti.** "Demetleme sipariş başına maliyeti düşürür"
+  diye yazmıştım; test çürüttü. Demetleme sipariş başına maliyeti **artırıyor**
+  (2. ve 3. müşteri önceki tüm sürüş ve teslimatları bekliyor). Kazanç müşteri
+  tarafında değil, filo tarafında. Doğrudan sonucu: Hungarian matrisine
+  sipariş-başına-maliyet konsa politika **açık görünüp hiç demetlemezdi**.
+  Erteleme kredisi bu yüzden var, ve dokümante edilmiş cebirsel gerekçesi de o.
+- **`BusyTotal` üç kere sayıyordu.** Tek turdaki 3 sipariş, aynı commit anından
+  başlayan 3 örtüşen aralık ekliyordu — kurye doluluğu %100'ü aşıyor, yani
+  demetleme ne kadar iyi çalışırsa filo o kadar meşgul görünüyordu. Artık tur
+  başına bir kez, `Tour.CreatedAt`'ten ölçülüyor. Tek sipariş yolu aynı formülün
+  tek duraklı hâli, o yüzden yayınlanmış Greedy/Batched sayıları kımıldamadı.
+
+### Bilinen ve ölçülen sınır: Hungarian küme-bölme yapmaz
+
+Matris satırları demet, kolonları kurye. Hungarian bir **eşleme** döndürüyor,
+küme bölümü değil — yani seçilen iki satır aynı siparişi içerebilir. Çözüm:
+ayarlanmış maliyete göre en ucuzdan başlanıp, siparişleri zaten kapılmış demetler
+atlanıyor. Bu, tam bir eşlemenin üstüne konmuş bir **sezgisel**, ve kaç demetin
+bu yüzden düştüğü sayılıyor (`caps hit: ... bundles dropped by overlap`) —
+varsayımla geçiştirilmiyor. Aynı şekilde demet **üretimi** de sezgisel
+(tohum-ve-genişlet, alt küme sayımı değil); **sıralama** ise tam optimal kalıyor.
 
 ## Soğuk zincir zaman sınırı — ölçüldü, ertelenmedi
 
