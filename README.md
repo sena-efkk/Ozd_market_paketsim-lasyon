@@ -30,8 +30,11 @@ ile belirlenir; `internal/store` seed verisini `data/*.json`'dan okur,
 
 **Canlı dashboard** (harita üzerinde çalışan görsel simülasyon):
 
-```bash
-go run ./cmd/api
+```powershell
+go run ./cmd/api                # anahtarsız, sıfır kurulum (OpenFreeMap harita)
+# --- veya Google Maps ile (bir kere kurulum, sonra tek komut) ---
+.\scripts\setup-env.ps1         # bir kere: anahtarlarını sorar, .env'ye yazar
+.\scripts\start.ps1             # her seferinde: bunu çalıştır, gerisini o halleder
 ```
 
 `http://localhost:8080` adresini aç. Harita üzerinde 7 gerçek Bursa şubesi,
@@ -160,15 +163,19 @@ kodda hiçbir varsayılan değer, config alanı veya CLI bayrağı yok. Bu depo
 public; bir anahtarı dosyaya yazmak, push'tan saniyeler sonra dünyaya açık
 etmek demektir. Anahtar yoksa süreç net bir hatayla başlamayı reddeder.
 
-**Her terminalde elle `export`/`$env:` yazmak istemiyorsan** (PowerShell):
+**Her terminalde elle `export`/`$env:` yazmak istemiyorsan** (PowerShell), en
+kolay yol tek seferlik kurulum + her seferinde tek komut:
+
 ```powershell
-Copy-Item .env.example .env    # bir kere: kendi anahtarını .env'ye yaz
-. .\scripts\loadenv.ps1        # her yeni terminalde bir kere -- başındaki ". " şart
-go run ./cmd/api -route google
+.\scripts\setup-env.ps1   # BİR KERE: anahtarlarını sorar, .env'ye yazar (editör açmana gerek yok)
+.\scripts\start.ps1       # HER SEFERİNDE: .env'i otomatik yükler, anahtar varsa -route google ile başlar
 ```
-`.env` `.gitignore`'da — asla commit edilmez, asla push'lanmaz. `loadenv.ps1`
-sadece hangi değişkenlerin set edildiğini yazar, değerlerini hiçbir zaman
-ekrana basmaz.
+
+`.env` `.gitignore`'da — asla commit edilmez, asla push'lanmaz, `setup-env.ps1`
+yazdığın hiçbir şeyi ekrana geri basmaz. `start.ps1` sadece `cmd/api`'yi
+başlatır; `cmd/sim` ile tek seferlik ölçüm/sweep komutları çalıştıracaksan
+önce `. .\scripts\loadenv.ps1` ile anahtarları o terminale yükleyip normal
+`go run ./cmd/sim -route google ...` komutlarını kullan.
 
 OSRM'den farkı: OSRM'in kendi trafik verisi yok, biz üstüne kendi saat-dilimi
 tablomuzu uyguluyoruz. Google'ın `computeRoutes` (TRAFFIC_AWARE) çağrısı aynı
