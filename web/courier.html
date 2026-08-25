@@ -29,6 +29,9 @@
     font-size:12px;color:var(--bad);background:var(--panel-2);border:1px solid var(--bad);
     border-radius:8px;padding:10px 12px;margin-top:10px;line-height:1.6;
   }
+  .locked-line{font-size:12px;color:var(--muted);margin:0 0 16px}
+  .locked-line a{color:var(--accent);text-decoration:none}
+  .locked-line a:hover{text-decoration:underline}
   .conn-error code{background:var(--bg);border-radius:4px;padding:1px 4px;color:var(--text)}
 
   /* Status header: a solid colour bar in the courier's current state colour --
@@ -42,6 +45,11 @@
   .status-header .state-label{font-size:18px;font-weight:800;display:flex;align-items:center;gap:8px}
   .status-header .plate-line{font-size:12.5px;font-weight:600;margin-top:3px;opacity:.85}
   .plate-line b{background:rgba(11,18,32,.18);border-radius:5px;padding:1px 7px;letter-spacing:.03em}
+  /* Small, unobtrusive proof-of-life for the real GPS uplink -- lets whoever is
+     holding the phone (or watching a live demo) confirm at a glance that a fix
+     actually went out, without opening devtools. Deliberately quiet: this is a
+     status line, not another action the courier has to think about. */
+  .status-header .gps-line{font-size:11.5px;font-weight:600;margin-top:2px;opacity:.75}
 
   /* Stepper: Şubeye git -> Topla -> Müşteriye git -> Teslim et. Directly
      answers "akış/mantık karışık" -- a courier should never have to guess
@@ -179,7 +187,8 @@
 <h1>🚴 Kurye Paneli</h1>
 <div class="sub">Özdilek Bursa — Kurye Atama Simülasyonu</div>
 
-<select id="courierSelect"></select>
+<div id="courierPickerWrap"><select id="courierSelect"></select></div>
+<div class="locked-line" id="lockedLine" style="display:none"></div>
 <div class="conn-error" id="connError" style="display:none">
   ⚠️ Sunucuya bağlanılamıyor. Dashboard (<code>cmd/api</code>) çalışmıyor
   olabilir, ya da bu sayfa <code>http://localhost:8080/courier.html</code>
@@ -190,6 +199,7 @@
 <div class="status-header" id="statusHeader">
   <div class="state-label"><span id="stateIcon"></span><span id="stateLabel">—</span></div>
   <div class="plate-line" id="plateLine"></div>
+  <div class="gps-line" id="gpsLine"></div>
   <div class="stepper" id="stepper" style="display:none"></div>
 </div>
 
@@ -230,6 +240,33 @@ const STEPS = [
 // fine for a staj/demo, not for a real deployment (see README).
 let courierId = new URLSearchParams(location.search).get('id') || '';
 let polling = null;
+
+// A real courier's phone is provisioned for exactly one courier -- it would
+// never show a picker at all, just its own screen. The dropdown above only
+// makes sense for a "generic demo device" that has not been given a specific
+// ?id= link yet; once a courier id IS in the URL (a real link, or one already
+// chosen this session), this hides the picker so the panel actually reads
+// like a single-courier terminal rather than an admin "pick any courier"
+// tool. "değiştir (demo)" stays reachable rather than a dead end, because
+// unlike a real deployment this is still a demo with no real per-courier
+// login to fall back on.
+function applyTerminalLock() {
+  const wrap = document.getElementById('courierPickerWrap');
+  const locked = document.getElementById('lockedLine');
+  if (courierId) {
+    wrap.style.display = 'none';
+    locked.style.display = 'block';
+    locked.innerHTML = `Bu cihaz <b>${escapeHtml(courierId)}</b> kuryesine bağlı — <a href="#" id="unlockLink">değiştir (demo)</a>`;
+    document.getElementById('unlockLink').onclick = (e) => {
+      e.preventDefault();
+      wrap.style.display = '';
+      locked.style.display = 'none';
+    };
+  } else {
+    wrap.style.display = '';
+    locked.style.display = 'none';
+  }
+}
 
 // collapsedOrders tracks which order blocks the courier has explicitly
 // closed. Everything is OPEN by default -- the point of making the order-id
@@ -388,6 +425,7 @@ function renderStepper(state) {
 
 function render(d) {
   const state = d.courier.state;
+  lastKnownState = state; // read by sendGPSFix -- an on_break/off_shift phone should not transmit
   document.getElementById('statusHeader').style.background = STATE_COLORS[state] || '#8a95ab';
   document.getElementById('stateIcon').textContent = STATE_ICONS[state] || '';
   document.getElementById('stateLabel').textContent = STATE_LABELS[state] || state;
@@ -534,6 +572,56 @@ function showToast(msg) {
 
 function escapeHtml(s) { return (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
+// --- real GPS uplink --------------------------------------------------------
+//
+// A courier's own phone IS the GPS hardware in this model -- see the caveat
+// text at the bottom of this page and the README's GPS section for why that
+// is the right-sized choice here (BYOD, same as Getir/Migros Hemen, not a
+// dedicated tracking terminal). Every 5s, while there is a selected courier
+// and that courier is not on a break, this posts one real fix to
+// POST /api/courier/{id}/location. setInterval + getCurrentPosition is used
+// instead of watchPosition specifically to keep that 5s cadence exact --
+// watchPosition fires on the browser's own schedule, which drifts with signal
+// quality and would make the "every 5 seconds" promise a lie.
+let lastKnownState = null;
+const GPS_INTERVAL_MS = 5000;
+
+function setGpsLine(text) {
+  const el = document.getElementById('gpsLine');
+  if (el) el.textContent = text;
+}
+
+async function sendGPSFix() {
+  if (!courierId || lastKnownState === 'on_break') return;
+  if (!navigator.geolocation) {
+    setGpsLine('📡 Bu cihazda GPS desteklenmiyor');
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const body = {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        speed: pos.coords.speed || 0,
+      };
+      try {
+        const r = await fetch(`/api/courier/${encodeURIComponent(courierId)}/location`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(body),
+        });
+        setGpsLine(r.ok
+          ? `📡 GPS aktif — ${new Date().toLocaleTimeString('tr-TR')}`
+          : '📡 GPS gönderilemedi (sunucu hatası)');
+      } catch (e) {
+        setGpsLine('📡 GPS gönderilemedi (bağlantı yok)');
+      }
+    },
+    (err) => setGpsLine(`📡 Konum alınamadı: ${err.message}`),
+    {enableHighAccuracy: true, timeout: 4000, maximumAge: 0}
+  );
+}
+
 async function poll() {
   if (!courierId) return;
   try {
@@ -546,6 +634,7 @@ async function poll() {
 document.getElementById('courierSelect').onchange = (e) => {
   courierId = e.target.value;
   history.replaceState(null, '', `?id=${encodeURIComponent(courierId)}`);
+  applyTerminalLock(); // picking a courier provisions this device to it, same as opening a ?id= link
   poll();
 };
 
@@ -562,18 +651,23 @@ document.getElementById('content').addEventListener('toggle', (e) => {
 }, true);
 
 (async () => {
+  applyTerminalLock();
   await loadRoster();
   await poll();
   setInterval(poll, 1000);
   setInterval(loadRoster, 8000); // keeps the dropdown fresh across a dashboard reset
+  setInterval(sendGPSFix, GPS_INTERVAL_MS);
 })();
 </script>
 
 <div class="caveat" id="caveatText">
-  Bu bir simülasyon paneli — gerçek GPS yerine simüle edilmiş kurye hareketi
-  kullanılır. Kimlik doğrulama yok (üstteki listeden istediğin kuryeyi
-  seçebilirsin) — bu bilinçli bir demo kısıtı, gerçek kullanımda her kurye
-  kendi hesabıyla girer.
+  Bu bir simülasyon paneli — teslimat süresi/rota ilerlemesi simüle edilmiş
+  kurye hareketine dayanır. Bu sayfa AYRICA, izin verirsen, cihazının gerçek
+  GPS konumunu 5 saniyede bir yönetici panosuna gönderir (yukarıdaki "📡"
+  satırı) — bu, simülasyonun kendisini değiştirmez, sadece haritada ayrı bir
+  "canlı cihaz" işareti olarak görünür. Kimlik doğrulama yok (üstteki listeden
+  istediğin kuryeyi seçebilirsin) — bu bilinçli bir demo kısıtı, gerçek
+  kullanımda her kurye kendi hesabıyla girer.
 </div>
 </body>
 </html>

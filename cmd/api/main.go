@@ -83,6 +83,7 @@ func main() {
 	mux.HandleFunc("POST /api/courier/{id}/confirm-pickup", srv.handleCourierConfirmPickup)
 	mux.HandleFunc("POST /api/courier/{id}/break/start", srv.handleCourierStartBreak)
 	mux.HandleFunc("POST /api/courier/{id}/break/end", srv.handleCourierEndBreak)
+	mux.HandleFunc("POST /api/courier/{id}/location", srv.handleCourierLocation)
 	mux.HandleFunc("POST /api/orders", srv.handleInjectOrder)
 	mux.HandleFunc("POST /api/control", srv.handleControl)
 	mux.HandleFunc("POST /api/reset", srv.handleReset)
@@ -248,6 +249,26 @@ type courierView struct {
 	// CURRENT stop's real route geometry; Tour adds the stops around it that
 	// Leg alone cannot show.
 	Tour *tourView `json:"tour,omitempty"`
+
+	// GPS is this courier's most recent REAL device fix (see sim.GPSPoint),
+	// nil until that courier's own phone has posted at least one. Deliberately
+	// separate from Leg: Leg is the model's belief about where the courier is,
+	// GPS is a real device reporting where it actually is -- the dashboard
+	// draws both so the two can be told apart, which is the entire point of
+	// this field existing.
+	GPS *sim.GPSPoint `json:"gps,omitempty"`
+	// GPSTrail is that same courier's last few real fixes, oldest first, so
+	// the dashboard can draw a short breadcrumb behind the live marker instead
+	// of a dot that silently teleports between polls.
+	GPSTrail []sim.GPSPoint `json:"gpsTrail,omitempty"`
+
+	// GPSDeviationM is the great-circle distance between GPS.Pos (the real
+	// device fix) and Courier.Loc (what the simulation currently believes),
+	// in meters. Nil until a fix has arrived. This is the actual operational
+	// payoff of collecting GPS at all -- not a nicer-looking dot, but an early
+	// signal that a courier is stuck, detouring, or badly delayed, visible
+	// before it turns into a late delivery.
+	GPSDeviationM *float64 `json:"gpsDeviationM,omitempty"`
 }
 
 type statePayload struct {
@@ -308,6 +329,12 @@ func courierViews(sc *sim.Scenario, now time.Time) []courierView {
 			cv.Leg = &lp
 		}
 		cv.Tour = tourViewFor(sc, c)
+		if gp, ok := sc.World.LatestGPS(c.ID); ok {
+			cv.GPS = &gp
+			cv.GPSTrail = sc.World.GPSTrail(c.ID)
+			d := domain.HaversineM(c.Loc, gp.Pos)
+			cv.GPSDeviationM = &d
+		}
 		out = append(out, cv)
 	}
 	return out
@@ -651,6 +678,45 @@ func (s *server) handleCourierEndBreak(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+// gpsLocationRequest is the payload a courier's own phone posts every 5s --
+// see web/courier.html's initializeCourierGPS. Only what the browser
+// Geolocation API actually gives us; no client-asserted identity or state,
+// since the courier id already comes from the URL and the world is the only
+// source of truth for what that courier is doing.
+type gpsLocationRequest struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	Speed     float64 `json:"speed"`
+}
+
+// handleCourierLocation ingests one real GPS fix from a courier's own phone
+// browser. Deliberately the simplest endpoint in this file: decode, stamp
+// with both the real and simulation clocks (see sim.GPSPoint), store. Unlike
+// the action endpoints above it does no state validation against the
+// courier's current dispatch state -- a stray or late fix here cannot corrupt
+// the simulation, since it never touches domain.Courier, so there is nothing
+// to protect by rejecting it.
+func (s *server) handleCourierLocation(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sc := s.scenario()
+	if _, ok := sc.World.Courier(id); !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown courier %q", id))
+		return
+	}
+	var req gpsLocationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	sc.World.AddGPS(id, sim.GPSPoint{
+		Pos:      domain.Point{Lat: req.Latitude, Lng: req.Longitude},
+		SpeedMPS: req.Speed,
+		RealTime: time.Now(),
+		SimTime:  sc.Clock.Now(),
+	})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) handleCourierComplete(w http.ResponseWriter, r *http.Request) {

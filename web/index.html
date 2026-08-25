@@ -232,6 +232,36 @@
   .tour-stop-marker.done{background:var(--good);}       /* teslim edildi */
   .tour-stop-marker.pending{background:var(--warn);}    /* henüz teslim edilmedi */
   .tour-stop-marker.current{box-shadow:0 0 0 4px var(--accent), 0 3px 10px rgba(0,0,0,.5);}
+
+  /* A REAL device fix from a courier's own phone (see courier.html's GPS
+     uplink) -- deliberately drawn distinct from .courier-marker, which is the
+     model's simulated position. The two can legitimately disagree (network
+     lag, GPS drift, a phone that hasn't sent a fix yet), and that disagreement
+     is exactly what this view exists to make visible rather than hide. Small
+     pulsing ring instead of a plain dot so a stationary real marker still
+     reads as "live", not "stuck".*/
+  .real-gps-marker{
+    width:14px;height:14px;border-radius:50%;background:#ff3b30;border:2px solid #fff;
+    box-shadow:0 0 0 2px rgba(0,0,0,.35);
+    animation:realGpsPulse 1.6s ease-out infinite;
+  }
+  @keyframes realGpsPulse{
+    0%{box-shadow:0 0 0 2px rgba(0,0,0,.35), 0 0 0 0 rgba(255,59,48,.55);}
+    100%{box-shadow:0 0 0 2px rgba(0,0,0,.35), 0 0 0 10px rgba(255,59,48,0);}
+  }
+  /* GPS_DEVIATION_WARN_M exceeded: the real device fix and the simulation's
+     own belief about where the courier is disagree by more than a plausible
+     GPS-noise margin. Swapped to amber and a slower, wider pulse -- visually
+     distinct from the calm red "everything agrees" state -- because THIS is
+     the state a dispatcher actually needs to notice. */
+  .real-gps-marker.deviating{
+    background:#ffb020;
+    animation:realGpsDeviatePulse 1s ease-out infinite;
+  }
+  @keyframes realGpsDeviatePulse{
+    0%{box-shadow:0 0 0 2px rgba(0,0,0,.35), 0 0 0 0 rgba(255,176,32,.7);}
+    100%{box-shadow:0 0 0 2px rgba(0,0,0,.35), 0 0 0 14px rgba(255,176,32,0);}
+  }
   @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,255,255,.7)}100%{box-shadow:0 0 0 14px rgba(255,255,255,0)}}
 
   .maplibregl-popup-content{background:var(--panel);color:var(--text);border:1px solid var(--border);
@@ -394,7 +424,11 @@ const TERM_LABELS = {
 
 document.getElementById('courierLegend').innerHTML = Object.entries(COURIER_LABELS).map(([k,label]) =>
   `<div class="item"><span class="dot" style="background:${COURIER_COLORS[k]}"></span>${label}</div>`
-).join('');
+).join('') +
+  // Not a courier STATE like the rows above -- a courier can be "to_customer"
+  // AND have a live phone fix at the same time. Appended separately so it
+  // reads as "an extra signal on top", not one more mutually-exclusive state.
+  `<div class="item"><span class="dot" style="background:#ff3b30"></span>Canlı GPS (kuryenin telefonundan gerçek konum)</div>`;
 
 const SPEEDS = [1, 10, 30, 60, 150, 300];
 const speedbar = document.getElementById('speedbar');
@@ -543,6 +577,7 @@ const branchMarkers = new Map();
 const courierMarkers = new Map();
 const orderMarkers = new Map();
 const tourStopMarkers = new Map(); // orderId -> {h, el}, only the selected courier's tour
+const realGpsMarkers = new Map(); // courierId -> {h, el}, real device fixes only
 const seenOrderIds = new Set();
 
 // selectedCourier drives the map focus and the drawn route. lastState is kept so
@@ -656,6 +691,12 @@ function renderCourierList(couriers) {
     // point 1 of the panel rework: a single destination line does not answer
     // "which orders did this courier take", a numbered manifest does.
     body += courierManifestHTML(c);
+    // Same GPS_DEVIATION_WARN_M threshold as the map marker (renderRealGPS) --
+    // repeated here so the warning is visible in the list too, not only to
+    // whoever happens to be looking at the map at that moment.
+    if (c.gps && c.gpsDeviationM > GPS_DEVIATION_WARN_M) {
+      body += `<div class="meta" style="color:var(--warn)">⚠️ GPS sapması: ${Math.round(c.gpsDeviationM)}m</div>`;
+    }
     return `<div class="courier-row${sel}" data-id="${c.id}">
       <div class="top">${dot}<span class="cid">${c.id}</span>${c.plate ? `<span class="plate">${c.plate}</span>` : ''}
       <span class="st">${COURIER_LABELS[c.state] || c.state}</span></div>
@@ -708,6 +749,14 @@ function renderRoute(couriers) {
     }
   }
   MAP.setRouteLine('route-plan', planned, '#b06bff', 2);
+
+  // gps-trail: the selected courier's last real device fixes (see
+  // courier.html's GPS uplink), oldest to newest. Unlike the three lines
+  // above, this is not derived from the routing provider at all -- it is
+  // whatever the phone's own Geolocation API actually reported, which is why
+  // it gets a visually loud, unmistakably different colour: agreement or
+  // disagreement with route-done is the whole point of drawing it.
+  MAP.setRouteLine('gps-trail', (c && c.gpsTrail) ? c.gpsTrail.map(p => p.pos) : [], '#ff3b30', 3);
 }
 
 // renderTourStopOverlay draws every stop of the SELECTED courier's multi-drop
@@ -741,6 +790,59 @@ function renderTourStopOverlay(couriers) {
     MAP.setZIndex(rec.h, 15);
   });
   for (const [id, rec] of tourStopMarkers) if (!seen.has(id)) { MAP.removeMarker(rec.h); tourStopMarkers.delete(id); }
+}
+
+// GPS_DEVIATION_WARN_M is the line between "normal GPS/model noise" and
+// "something is actually wrong" -- a stopped/detouring/stuck courier reads as
+// tens to hundreds of meters of disagreement between the real fix and the
+// simulated position within a poll or two, while ordinary noise (a few
+// metres of consumer GPS jitter, brief lag between polls) stays well under
+// this. Not tuned against real fleet data (none exists for this project) --
+// a deliberately conservative round number, chosen the same honest way as
+// the packing/bag-count estimate elsewhere in this codebase.
+const GPS_DEVIATION_WARN_M = 300;
+
+// renderRealGPS draws one pulsing marker per courier whose phone has actually
+// sent a location fix (courierView.gps, populated server-side from
+// World.LatestGPS) -- every such courier at once, not only the selected one,
+// so more than one live phone is visible in a demo simultaneously. Absent
+// entirely for a courier that has never posted a fix: most couriers in this
+// simulation are just the model, never a real phone, and drawing a marker at
+// a fabricated position for them would defeat the point of this view.
+//
+// Colour carries a second signal beyond "is this a real device": red means
+// the real fix and the model's own belief roughly agree, amber means they
+// have drifted apart by more than GPS_DEVIATION_WARN_M -- see
+// cmd/api's GPSDeviationM for why that gap is worth surfacing at all.
+function renderRealGPS(couriers) {
+  if (!MAP) return;
+  const seen = new Set();
+  for (const c of couriers) {
+    if (!c.gps) continue;
+    seen.add(c.id);
+    let rec = realGpsMarkers.get(c.id);
+    if (!rec) {
+      const el = document.createElement('div');
+      el.className = 'real-gps-marker';
+      rec = { h: MAP.createMarker(c.gps.pos.lng, c.gps.pos.lat, el), el };
+      realGpsMarkers.set(c.id, rec);
+    } else {
+      MAP.setMarkerPos(rec.h, c.gps.pos.lng, c.gps.pos.lat);
+    }
+    const deviating = (c.gpsDeviationM ?? 0) > GPS_DEVIATION_WARN_M;
+    rec.el.className = 'real-gps-marker' + (deviating ? ' deviating' : '');
+    const devLine = c.gpsDeviationM != null
+      ? (deviating
+          ? `⚠️ sapma: ${Math.round(c.gpsDeviationM)}m (modelin beklediğinden uzak)`
+          : `sapma: ${Math.round(c.gpsDeviationM)}m (normal aralıkta)`)
+      : '';
+    rec.el.title = `${c.id} — CANLI GPS (gerçek cihaz)\n` +
+      `alındı: ${new Date(c.gps.realTime).toLocaleTimeString('tr-TR')}\n` +
+      `hız: ${(c.gps.speedMps * 3.6).toFixed(0)} km/s\n${devLine}`;
+    rec.el.style.zIndex = '20'; // above both the simulated dot and tour-stop circles
+    MAP.setZIndex(rec.h, 20);
+  }
+  for (const [id, rec] of realGpsMarkers) if (!seen.has(id)) { MAP.removeMarker(rec.h); realGpsMarkers.delete(id); }
 }
 
 function renderBranchList(branches, orders) {
@@ -922,6 +1024,7 @@ function render(state) {
   renderOrders(state.orders);
   renderRoute(state.couriers);
   renderTourStopOverlay(state.couriers);
+  renderRealGPS(state.couriers);
   renderCourierList(state.couriers);
   renderBranchList(state.branches, state.orders);
   renderKPIs(state.kpi);
@@ -978,6 +1081,7 @@ document.getElementById('restartBtn').onclick = async () => {
     for (const [,rec] of orderMarkers) MAP.removeMarker(rec.h); orderMarkers.clear();
     for (const [,rec] of courierMarkers) MAP.removeMarker(rec.h); courierMarkers.clear();
     for (const [,rec] of tourStopMarkers) MAP.removeMarker(rec.h); tourStopMarkers.clear();
+    for (const [,rec] of realGpsMarkers) MAP.removeMarker(rec.h); realGpsMarkers.clear();
   }
   showToast('Simülasyon yeniden başlatılıyor…');
   await fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'},

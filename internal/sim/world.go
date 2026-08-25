@@ -42,6 +42,11 @@ type World struct {
 	tours       map[string]*domain.Tour
 	decisions   map[string]*domain.Decision
 	decisionIDs []string
+
+	// gpsMu guards gpsHistory independently of mu -- see AddGPS's doc for why
+	// real-device GPS ingestion deliberately does not share the sim loop's lock.
+	gpsMu      sync.RWMutex
+	gpsHistory map[string][]GPSPoint
 }
 
 // NewWorld builds a world from the seed with no couriers or orders yet.

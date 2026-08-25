@@ -1,4 +1,6 @@
 .gotmp/
+.gobin/
+.gotest/
 *.exe
 *.test
 /web/node_modules/
