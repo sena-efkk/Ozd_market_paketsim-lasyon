@@ -156,6 +156,50 @@ func TestServiceCeilingIsNotBindingByDefault(t *testing.T) {
 	}
 }
 
+// TestVehicleCapacityKeepsOversizedBasketsOffSmallCapacityCouriers is the
+// opt-in acceptance test for FleetMix: a heterogeneous fleet actually keeps
+// large baskets off small-capacity couriers over a real run, not just in the
+// unit-level Score/ScoreTour tests in internal/optimizer.
+func TestVehicleCapacityKeepsOversizedBasketsOffSmallCapacityCouriers(t *testing.T) {
+	cfg := testConfig()
+	cfg.Policy = "greedy"
+	cfg.FleetMix = []FleetSpec{
+		{VehicleType: domain.VehicleMoto, SpeedKmh: cfg.CourierKmh, MaxUnits: 8, Count: 4},
+		{VehicleType: domain.VehicleVan, SpeedKmh: cfg.CourierKmh, MaxUnits: 0, Count: 4},
+	}
+	sc, err := NewScenario(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.Run()
+
+	var checked, oversizedSeen int
+	for _, o := range sc.World.Orders() {
+		if o.CourierID == "" {
+			continue
+		}
+		c, ok := sc.World.Courier(o.CourierID)
+		if !ok {
+			t.Fatalf("order %s assigned to unknown courier %s", o.ID, o.CourierID)
+		}
+		checked++
+		if c.MaxUnits > 0 && o.ItemCount() > c.MaxUnits {
+			t.Errorf("order %s (%d units) assigned to courier %s (%s), capped at %d units",
+				o.ID, o.ItemCount(), c.ID, c.VehicleType, c.MaxUnits)
+		}
+		if o.ItemCount() > 8 {
+			oversizedSeen++
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no order was ever assigned; the test proves nothing")
+	}
+	if oversizedSeen == 0 {
+		t.Fatal("no basket exceeded the moto's 8-unit cap; the test never exercised the constraint")
+	}
+	t.Logf("%d assigned orders checked, %d exceeded the moto cap and were confirmed van-only", checked, oversizedSeen)
+}
+
 func runPair(t *testing.T, couriers int) (base, alt struct {
 	OnTimeOfPlaced     float64
 	CourierUtilisation float64

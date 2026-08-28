@@ -52,13 +52,52 @@ func (s CourierState) MarshalJSON() ([]byte, error) {
 // like a mid-tour courier must not be handed a second one.
 func (s CourierState) Available() bool { return s == CourierIdle || s == CourierReturning }
 
+// VehicleType is a courier's delivery vehicle. The zero value ("") is the
+// legacy/default case every existing courier (SpawnCouriers) carries, and it
+// participates in no constraint -- see Courier.MaxUnits.
+type VehicleType string
+
+const (
+	VehicleUnspecified VehicleType = ""
+	VehicleMoto        VehicleType = "moto"
+	VehicleVan         VehicleType = "van"
+)
+
 // Courier is a delivery rider.
 type Courier struct {
-	ID       string       `json:"id"`
-	Plate    string       `json:"plate"`
-	Loc      Point        `json:"loc"`
-	State    CourierState `json:"state"`
-	ShiftEnd time.Time    `json:"shiftEnd"`
+	ID          string       `json:"id"`
+	Plate       string       `json:"plate"`
+	Loc         Point        `json:"loc"`
+	State       CourierState `json:"state"`
+	ShiftEnd    time.Time    `json:"shiftEnd"`
+	VehicleType VehicleType  `json:"vehicleType,omitempty"`
+
+	// MaxUnits caps the basket size (Order.ItemCount(), or a merged tour's
+	// summed units) this courier can physically carry -- the courier-level
+	// counterpart of optimizer.TourLimits.MaxUnits, which is a single
+	// fleet-wide cap. Zero (what SpawnCouriers always produces) means
+	// unconstrained: a capability that changes which candidates are feasible
+	// must be an explicit opt-in, the same "zero is off" rule TourLimits and
+	// ColdChainLimits already follow.
+	MaxUnits int `json:"maxUnits,omitempty"`
+
+	// MaxRangeM caps how far from the branch this courier will be sent, in
+	// metres straight-line. Zero means unconstrained, the same "zero is off"
+	// convention as MaxUnits.
+	//
+	// This is a HARD eligibility rule, not a cost -- unlike a distance cost
+	// weight, it removes the courier from the candidate list entirely rather
+	// than making it look more expensive. That distinction is the whole
+	// point: a soft distance penalty was measured (across 4 seeds) to have
+	// an inconsistent, sometimes-worse effect on how far a capped-range
+	// vehicle actually rides, because the assignment problem trades soft
+	// costs against each other -- penalizing one candidate's distance can
+	// make it relatively "cheaper" for a courier to take a near order away
+	// from it elsewhere in the same round. A hard cutoff cannot be traded
+	// away: the courier is simply never a candidate beyond the line, the
+	// same mechanism as out_of_service_zone already uses for a BRANCH's
+	// reach.
+	MaxRangeM float64 `json:"maxRangeM,omitempty"`
 
 	// HomeBranchID is where the courier returns when idle. Couriers are not
 	// locked to it — any branch may dispatch any courier.

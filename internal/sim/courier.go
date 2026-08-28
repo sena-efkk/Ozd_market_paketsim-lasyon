@@ -2,6 +2,8 @@ package sim
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"marketpaket/internal/domain"
@@ -99,6 +101,98 @@ func SpawnCouriers(w *World, n int, shiftEnd time.Time, speedKmh float64) {
 			SpeedKmh:     speedKmh,
 		})
 	}
+}
+
+// FleetSpec is one homogeneous slice of a heterogeneous fleet: Count couriers
+// of one VehicleType, all sharing the same speed and capacity.
+type FleetSpec struct {
+	VehicleType domain.VehicleType
+	SpeedKmh    float64
+	MaxUnits    int     // 0 = unconstrained, same convention as domain.Courier.MaxUnits
+	MaxRangeM   float64 // 0 = unconstrained, same convention as domain.Courier.MaxRangeM
+	Count       int
+}
+
+// SpawnFleet generalises SpawnCouriers to a heterogeneous mix (see FleetSpec),
+// opt-in via Config.FleetMix. Branch assignment follows the same round-robin
+// index SpawnCouriers uses, across the whole mix in the order given --
+// deterministic, no new random stream needed since the composition is an
+// explicit list rather than drawn.
+func SpawnFleet(w *World, mix []FleetSpec, shiftEnd time.Time) {
+	branches := w.Branches()
+	if len(branches) == 0 {
+		panic("sim: cannot spawn couriers with no branches")
+	}
+	i := 0
+	for _, spec := range mix {
+		for k := 0; k < spec.Count; k++ {
+			b := branches[i%len(branches)]
+			w.AddCourier(domain.Courier{
+				ID:           fmt.Sprintf("CR-%02d", i+1),
+				Plate:        courierPlate(i),
+				Loc:          b.Loc,
+				State:        domain.CourierIdle,
+				HomeBranchID: b.ID,
+				ShiftEnd:     shiftEnd,
+				SpeedKmh:     spec.SpeedKmh,
+				VehicleType:  spec.VehicleType,
+				MaxUnits:     spec.MaxUnits,
+				MaxRangeM:    spec.MaxRangeM,
+			})
+			i++
+		}
+	}
+}
+
+// ParseFleetMix parses a "-fleet-mix"-style spec: comma-separated entries of
+// the form "vehicleType:count:maxUnits[:maxRangeKm]" (maxUnits=0 for
+// unconstrained capacity; maxRangeKm omitted or 0 for unconstrained range --
+// a HARD eligibility cutoff, see domain.Courier.MaxRangeM's doc for why this
+// is not a cost weight). Every spec shares speedKmh -- the plan's own
+// "reject different SpeedKmh per vehicle type" call: speed is a separate,
+// uncalibrated axis this feature deliberately does not touch.
+//
+// Shared by cmd/sim's -fleet-mix flag and cmd/api's live reset endpoint, so
+// the two never drift into accepting different formats for the same string.
+func ParseFleetMix(spec string, speedKmh float64) ([]FleetSpec, error) {
+	var out []FleetSpec
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		fields := strings.Split(part, ":")
+		if len(fields) != 3 && len(fields) != 4 {
+			return nil, fmt.Errorf("fleet-mix: %q must be vehicleType:count:maxUnits[:maxRangeKm]", part)
+		}
+		count, err := strconv.Atoi(fields[1])
+		if err != nil || count <= 0 {
+			return nil, fmt.Errorf("fleet-mix: %q has an invalid count", part)
+		}
+		maxUnits, err := strconv.Atoi(fields[2])
+		if err != nil || maxUnits < 0 {
+			return nil, fmt.Errorf("fleet-mix: %q has an invalid maxUnits", part)
+		}
+		var maxRangeM float64
+		if len(fields) == 4 {
+			maxRangeKm, err := strconv.ParseFloat(fields[3], 64)
+			if err != nil || maxRangeKm < 0 {
+				return nil, fmt.Errorf("fleet-mix: %q has an invalid maxRangeKm", part)
+			}
+			maxRangeM = maxRangeKm * 1000
+		}
+		out = append(out, FleetSpec{
+			VehicleType: domain.VehicleType(fields[0]),
+			SpeedKmh:    speedKmh,
+			MaxUnits:    maxUnits,
+			MaxRangeM:   maxRangeM,
+			Count:       count,
+		})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("fleet-mix: %q produced no fleet entries", spec)
+	}
+	return out, nil
 }
 
 // courierPlateLetterGroups cycles through a fixed set of three-letter groups

@@ -55,6 +55,19 @@ type Bundled struct {
 	// PressureCap bounds the deferral credit multiplier.
 	PressureCap float64
 
+	// RequireSameSlot, when true, refuses to bundle two orders with different
+	// PromiseBy values -- see the same-slot check in generate(). Off by
+	// default (NewBundled's zero value) because PromiseBy is normally a
+	// continuous, arrival-time-derived deadline: two orders placed moments
+	// apart essentially never share the exact same PromiseBy, so comparing it
+	// unconditionally would reject almost every neighbour and silently
+	// collapse bundling to singletons-only. It is meaningful, and should be
+	// turned on, precisely when Demand.Slots is configured -- PromiseBy is
+	// then a rounded, shared slot end (see nextSlotEnd), and equality really
+	// does mean "same delivery window". NewScenario wires this to
+	// len(cfg.Slots) > 0.
+	RequireSameSlot bool
+
 	lastRun    time.Time
 	rounds     int
 	deferred   int // orders rolled over by the MaxBatch cap
@@ -371,6 +384,12 @@ func (b *Bundled) generate(eng *Engine, batch []*domain.Order, branches []Branch
 			var nbs []nb
 			for _, o := range servable {
 				if o.ID == seed.ID {
+					continue
+				}
+				// See RequireSameSlot's doc: only meaningful (and only
+				// enabled) once PromiseBy is a rounded, shared slot end
+				// rather than a continuous per-order deadline.
+				if b.RequireSameSlot && !seed.PromiseBy.Equal(o.PromiseBy) {
 					continue
 				}
 				dist := domain.HaversineM(seed.Dest, o.Dest)

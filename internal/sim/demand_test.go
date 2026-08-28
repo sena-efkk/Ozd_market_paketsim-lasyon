@@ -140,3 +140,50 @@ func TestPromiseIsAlwaysInTheFuture(t *testing.T) {
 		}
 	}
 }
+
+// TestNextSlotEndEmptySlotsPreservesPromiseWindow is the backward-compat
+// anchor for the whole slots feature: with no slots configured (every
+// existing scenario, including the regression-anchor tests), PromiseBy must
+// be byte-identical to today's plain now+PromiseWindow offset.
+func TestNextSlotEndEmptySlotsPreservesPromiseWindow(t *testing.T) {
+	now := time.Date(2026, 8, 24, 13, 5, 0, 0, domain.TR)
+	got := nextSlotEnd(now, 45*time.Minute, nil)
+	want := now.Add(45 * time.Minute)
+	if !got.Equal(want) {
+		t.Fatalf("nextSlotEnd with no slots = %v, want %v (the untouched offset)", got, want)
+	}
+}
+
+func TestNextSlotEndRoundsToCurrentWindow(t *testing.T) {
+	slots := DefaultSlots()
+	// 11:00 falls inside the 10:00-12:30 window.
+	now := time.Date(2026, 8, 24, 11, 0, 0, 0, domain.TR)
+	got := nextSlotEnd(now, 45*time.Minute, slots)
+	want := time.Date(2026, 8, 24, 12, 30, 0, 0, domain.TR)
+	if !got.Equal(want) {
+		t.Fatalf("nextSlotEnd(11:00) = %v, want %v", got, want)
+	}
+}
+
+func TestNextSlotEndRoundsToNextWindowInGap(t *testing.T) {
+	slots := DefaultSlots()
+	// 12:45 falls in the gap between the 10:00-12:30 and 13:00-15:30 windows.
+	now := time.Date(2026, 8, 24, 12, 45, 0, 0, domain.TR)
+	got := nextSlotEnd(now, 45*time.Minute, slots)
+	want := time.Date(2026, 8, 24, 15, 30, 0, 0, domain.TR)
+	if !got.Equal(want) {
+		t.Fatalf("nextSlotEnd(12:45, in the gap) = %v, want %v (the NEXT window's end)", got, want)
+	}
+}
+
+func TestNextSlotEndRollsToNextDay(t *testing.T) {
+	slots := DefaultSlots()
+	// 23:00 is after the last window (19:00-22:00) has already closed -- must
+	// roll to tomorrow's first window, not stay stuck on today's.
+	now := time.Date(2026, 8, 24, 23, 0, 0, 0, domain.TR)
+	got := nextSlotEnd(now, 45*time.Minute, slots)
+	want := time.Date(2026, 8, 25, 12, 30, 0, 0, domain.TR)
+	if !got.Equal(want) {
+		t.Fatalf("nextSlotEnd(23:00) = %v, want %v (tomorrow's first window)", got, want)
+	}
+}

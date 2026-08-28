@@ -87,6 +87,30 @@ type Weights struct {
 	// suffers is already in its ETA, but the congestion it *adds* is paid by
 	// orders that have not arrived yet, and nothing else in the score sees them.
 	BranchLoad float64
+
+	// MotoDistanceMultiplier scales CourierDistM for VehicleMoto candidates
+	// only (van and unspecified are unaffected). Zero (the default) is off --
+	// distance is priced identically for every vehicle type, today's
+	// behaviour. This exists because the plain distance term alone does NOT
+	// naturally route motos to nearby orders: the assignment problem
+	// minimises TOTAL fleet cost, and basket size (which vehicle_capacity
+	// gates on) is independent of delivery distance in this demand model, so
+	// a moto can end up on a far order purely because it was the cheaper
+	// trade for the round as a whole. Measured on a 4-van/8-moto fleet: with
+	// this at 0, motos rode 30% FARTHER than vans on average (2777m vs
+	// 2134m) -- the opposite of the intended "moto stays local" operating
+	// model.
+	MotoDistanceMultiplier float64
+}
+
+// motoAwareDistWeight returns CourierDistM, scaled by MotoDistanceMultiplier
+// for a moto candidate. Shared by Score and ScoreTour so the two price
+// distance identically, the same way both already share every other weight.
+func (w Weights) motoAwareDistWeight(vt domain.VehicleType) float64 {
+	if vt == domain.VehicleMoto && w.MotoDistanceMultiplier > 0 {
+		return w.CourierDistM * w.MotoDistanceMultiplier
+	}
+	return w.CourierDistM
 }
 
 // DefaultWeights is the starting calibration. These are policy choices, not

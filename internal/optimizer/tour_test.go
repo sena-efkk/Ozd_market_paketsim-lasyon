@@ -380,6 +380,96 @@ func TestScoreTourEnforcesCapacityAndStopCaps(t *testing.T) {
 	})
 }
 
+// A courier-specific cap must bind independently of the fleet-wide
+// tour_capacity above -- a single small-capacity courier can reject a bundle
+// that the global TourLimits.MaxUnits would happily allow.
+func TestScoreTourRespectsPerCourierCapacity(t *testing.T) {
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, domain.TR)
+	b := tourBranch(t, domain.Point{Lat: 40.20, Lng: 29.00})
+	e := tourEngine(t, TourLimits{MaxStops: 3, MaxUnits: 1000}) // fleet-wide cap far above what's tested
+
+	c := tourCourier(t, b.Branch.Loc, now.Add(8*time.Hour))
+	c.VehicleType = domain.VehicleMoto
+	c.MaxUnits = 10
+
+	mk := func(id string, qty int) domain.Order {
+		o := order(id, eastOf(b.Branch.Loc, 1), now, 120*time.Minute, domain.CatAmbient)
+		o.Lines = []domain.OrderLine{{SKU: "SKU-1", Qty: qty, Category: domain.CatAmbient}}
+		return o
+	}
+
+	plan := e.ScoreTour([]domain.Order{mk("A", 6), mk("B", 6)}, b, c, now) // 12 units, under the fleet cap
+	if plan.Feasible() {
+		t.Fatal("12 units accepted by a courier capped at 10 units")
+	}
+	if plan.Cost.Violations[0].Rule != "vehicle_capacity" {
+		t.Errorf("violation = %q, want vehicle_capacity", plan.Cost.Violations[0].Rule)
+	}
+}
+
+// The backward-compat anchor at tour level: a courier with MaxUnits==0 (what
+// tourCourier and SpawnCouriers both produce today) must be unconstrained by
+// basket size, even for a bundle the fleet-wide cap alone would also allow.
+func TestScoreTourZeroCourierCapacityUnconstrained(t *testing.T) {
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, domain.TR)
+	b := tourBranch(t, domain.Point{Lat: 40.20, Lng: 29.00})
+	e := tourEngine(t, TourLimits{MaxStops: 3, MaxUnits: 1000})
+	c := tourCourier(t, b.Branch.Loc, now.Add(8*time.Hour)) // MaxUnits left at its zero value
+
+	mk := func(id string, qty int) domain.Order {
+		o := order(id, eastOf(b.Branch.Loc, 1), now, 120*time.Minute, domain.CatAmbient)
+		o.Lines = []domain.OrderLine{{SKU: "SKU-1", Qty: qty, Category: domain.CatAmbient}}
+		return o
+	}
+
+	plan := e.ScoreTour([]domain.Order{mk("A", 6), mk("B", 6)}, b, c, now)
+	if !plan.Feasible() {
+		t.Errorf("a courier with MaxUnits=0 must be unconstrained by basket size: %v", plan.Cost.Violations)
+	}
+}
+
+// The hard range cutoff must bind independently of capacity -- a courier
+// well under the fleet's unit and stop caps can still be rejected purely on
+// distance, and rejecting ONE stop must fail the whole tour (the courier
+// still has to ride out to every destination in it).
+func TestScoreTourRespectsPerCourierRange(t *testing.T) {
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, domain.TR)
+	b := tourBranch(t, domain.Point{Lat: 40.20, Lng: 29.00})
+	e := tourEngine(t, TourLimits{MaxStops: 3, MaxUnits: 1000})
+
+	c := tourCourier(t, b.Branch.Loc, now.Add(8*time.Hour))
+	c.VehicleType = domain.VehicleMoto
+	c.MaxRangeM = 2000 // 2km
+
+	near := order("NEAR", eastOf(b.Branch.Loc, 1), now, 120*time.Minute, domain.CatAmbient)
+	far := order("FAR", eastOf(b.Branch.Loc, 5), now, 120*time.Minute, domain.CatAmbient) // 5km, over the cap
+
+	plan := e.ScoreTour([]domain.Order{near, far}, b, c, now)
+	if plan.Feasible() {
+		t.Fatal("a tour with one stop 5km out was accepted by a courier capped at 2km")
+	}
+	if plan.Cost.Violations[0].Rule != "vehicle_range" {
+		t.Errorf("violation = %q, want vehicle_range", plan.Cost.Violations[0].Rule)
+	}
+}
+
+// The backward-compat anchor at tour level: MaxRangeM==0 (what tourCourier
+// and SpawnCouriers both produce) must be unconstrained by distance.
+func TestScoreTourZeroCourierRangeUnconstrained(t *testing.T) {
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, domain.TR)
+	b := tourBranch(t, domain.Point{Lat: 40.20, Lng: 29.00})
+	e := tourEngine(t, TourLimits{MaxStops: 3, MaxUnits: 1000})
+	c := tourCourier(t, b.Branch.Loc, now.Add(8*time.Hour)) // MaxRangeM left at its zero value
+
+	near := order("NEAR", eastOf(b.Branch.Loc, 1), now, 120*time.Minute, domain.CatAmbient)
+	far := order("FAR", eastOf(b.Branch.Loc, 5), now, 120*time.Minute, domain.CatAmbient)
+
+	plan := e.ScoreTour([]domain.Order{near, far}, b, c, now)
+	if !plan.Feasible() {
+		t.Errorf("a courier with MaxRangeM=0 must be unconstrained by distance: %v", plan.Cost.Violations)
+	}
+}
+
 // A one-order tour must reproduce Score's numbers. This is the compatibility
 // anchor for the whole feature: if the two disagree, then simply enabling
 // bundling would move every measured result even for orders that never got

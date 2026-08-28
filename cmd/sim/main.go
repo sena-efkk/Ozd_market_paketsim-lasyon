@@ -36,7 +36,7 @@ func main() {
 
 	var (
 		seed      = flag.Int64("seed", def.Seed, "random seed; fixes the entire order stream")
-		policy    = flag.String("policy", def.Policy, "dispatch policy: greedy, batched or bundled")
+		policy    = flag.String("policy", def.Policy, "dispatch policy: greedy, batched, bundled or vehicle_aware")
 		hours     = flag.Float64("hours", def.Hours, "simulated hours to run")
 		startHour = flag.Int("start", def.Start.Hour(), "hour of day to start (0-23)")
 		couriers  = flag.Int("couriers", def.Couriers, "fleet size")
@@ -54,7 +54,10 @@ func main() {
 		osrmURL  = flag.String("osrm-url", def.OSRMBaseURL, "osrm-routed base URL, used when -route=osrm")
 		coldFroz = flag.Duration("coldfrozen", 0, "max delivery-leg time for frozen baskets (0 = no limit). "+
 			"Measured from pickup, not from order placement.")
-		coldChil = flag.Duration("coldchilled", 0, "max delivery-leg time for chilled baskets (0 = no limit)")
+		coldChil       = flag.Duration("coldchilled", 0, "max delivery-leg time for chilled baskets (0 = no limit)")
+		motoDistWeight = flag.Float64("moto-distance-weight", 0, "multiplies the distance penalty for moto "+
+			"candidates only, e.g. 3.0 (0 = off, distance priced identically for every vehicle type). "+
+			"Only matters with -fleet-mix naming a moto.")
 		logLevel = flag.String("log", "off", "order lifecycle logging: off|info|debug. "+
 			"Off by default -- a measurement run must not be slowed or altered by logging, "+
 			"and a sweep would emit thousands of lines per fleet size.")
@@ -69,6 +72,13 @@ func main() {
 		sweepPromises = flag.String("promise-sweep", "", "comma-separated SLA promises to run -sweep at, e.g. 45m,90m. "+
 			"Default (empty) runs -sweep once at -promise. Bundling's verdict against batched flips sign "+
 			"depending on this -- see README, \"verdict SLA'ya bağlı\".")
+		slots = flag.Bool("slots", false, "round PromiseBy to the company's fixed daily delivery windows "+
+			"(10:00-12:30, 13:00-15:30, 16:00-18:30, 19:00-22:00) instead of a plain now+promise offset. "+
+			"Default (false) keeps today's offset behaviour -- this is what every regression anchor was measured against.")
+		fleetMix = flag.String("fleet-mix", "", "comma-separated heterogeneous fleet, e.g. \"van:4:60,moto:8:15:3\" "+
+			"(vehicleType:count:maxUnits[:maxRangeKm], maxUnits=0 for unconstrained capacity, maxRangeKm omitted/0 "+
+			"for unconstrained range -- a HARD eligibility cutoff, not a cost). Replaces -couriers/-courier-kmh. "+
+			"Default (empty) keeps today's homogeneous, unconstrained fleet -- this is what every regression anchor was measured against.")
 	)
 	flag.Parse()
 
@@ -95,9 +105,20 @@ func main() {
 	}
 	cfg.Logger = logger
 	cfg.ColdChain = optimizer.ColdChainLimits{Chilled: *coldChil, Frozen: *coldFroz}
+	cfg.MotoDistanceMultiplier = *motoDistWeight
 	cfg.RouteProvider = *route
 	cfg.OSRMBaseURL = *osrmURL
 	cfg.Tours = tourLimits(*tourStops, *tourHandover)
+	if *slots {
+		cfg.Slots = sim.DefaultSlots()
+	}
+	if *fleetMix != "" {
+		mix, err := sim.ParseFleetMix(*fleetMix, cfg.CourierKmh)
+		if err != nil {
+			fail(err)
+		}
+		cfg.FleetMix = mix
+	}
 
 	if *sweep != "" {
 		if err := runSweep(cfg, *sweep, *out, *sweepPolicies, *sweepPromises); err != nil {
@@ -376,10 +397,10 @@ func parsePolicies(spec string) ([]string, error) {
 			continue
 		}
 		switch p {
-		case "greedy", "batched", "bundled":
+		case "greedy", "batched", "bundled", "vehicle_aware":
 			out = append(out, p)
 		default:
-			return nil, fmt.Errorf("-policies: unknown policy %q (want greedy, batched or bundled)", p)
+			return nil, fmt.Errorf("-policies: unknown policy %q (want greedy, batched, bundled or vehicle_aware)", p)
 		}
 	}
 	if len(out) < 2 {

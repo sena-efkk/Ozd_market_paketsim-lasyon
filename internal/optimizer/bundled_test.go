@@ -273,6 +273,60 @@ func TestBundledRespectsRadius(t *testing.T) {
 	}
 }
 
+// Orders promised to different delivery windows must never share a tour, even
+// when geography would otherwise allow it -- see the same-slot check in
+// generate(). This is what keeps bundling safe once Demand.Slots rounds
+// PromiseBy to a fixed window (internal/sim/demand.go's nextSlotEnd): without
+// it, two nearby orders in different windows could be bundled and one of them
+// would arrive far outside its promised window.
+func TestBundledNeverMixesDifferentSlots(t *testing.T) {
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, domain.TR)
+	bs := tourBranch(t, domain.Point{Lat: 40.20, Lng: 29.00})
+	eng := tourEngine(t, DefaultTourLimits())
+
+	// Same neighbourhood, well inside the radius -- but two different promise
+	// windows, as if drawn from two different fixed delivery slots.
+	a := order("A", eastOf(bs.Branch.Loc, 0.1), now, 60*time.Minute, domain.CatAmbient)
+	z := order("Z", eastOf(bs.Branch.Loc, 0.15), now, 180*time.Minute, domain.CatAmbient)
+	pending := []*domain.Order{&a, &z}
+
+	b := NewBundled()
+	b.RequireSameSlot = true // what NewScenario sets whenever Demand.Slots is configured
+	for _, c := range b.generate(eng, pending, []BranchState{bs}, now) {
+		if len(c.orders) > 1 {
+			t.Fatalf("bundled two orders with different PromiseBy (%v vs %v) into one tour",
+				a.PromiseBy, z.PromiseBy)
+		}
+	}
+}
+
+// Without RequireSameSlot (today's default, and every scenario that does not
+// configure Demand.Slots), two orders with different PromiseBy must still be
+// free to bundle -- PromiseBy is normally continuous and per-order, so
+// requiring equality unconditionally would collapse bundling to
+// singletons-only. This is the regression the bug above actually was.
+func TestBundledIgnoresPromiseByWithoutRequireSameSlot(t *testing.T) {
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, domain.TR)
+	bs := tourBranch(t, domain.Point{Lat: 40.20, Lng: 29.00})
+	eng := tourEngine(t, DefaultTourLimits())
+
+	a := order("A", eastOf(bs.Branch.Loc, 0.1), now, 60*time.Minute, domain.CatAmbient)
+	z := order("Z", eastOf(bs.Branch.Loc, 0.15), now, 180*time.Minute, domain.CatAmbient)
+	pending := []*domain.Order{&a, &z}
+
+	b := NewBundled() // RequireSameSlot left at its zero value (false)
+	multi := false
+	for _, c := range b.generate(eng, pending, []BranchState{bs}, now) {
+		if len(c.orders) > 1 {
+			multi = true
+		}
+	}
+	if !multi {
+		t.Fatal("two nearby orders with different PromiseBy were never bundled together, " +
+			"even with RequireSameSlot off -- bundling has silently collapsed to singletons-only")
+	}
+}
+
 // Candidate generation must dedupe: A seeded with B and B seeded with A are the
 // same tour, and scoring it twice would double its weight in the matrix.
 func TestBundledDedupesEquivalentBundles(t *testing.T) {

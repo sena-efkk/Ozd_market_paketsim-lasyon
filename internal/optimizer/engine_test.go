@@ -566,3 +566,128 @@ func TestColdChainDisabledByDefault(t *testing.T) {
 		t.Errorf("a fresh engine must have the limit off, got %v", got)
 	}
 }
+
+// testOrder's basket is 20 units (see its own definition); a courier capped
+// below that must be rejected on vehicle_capacity.
+func TestVehicleCapacityRejectsOversizedBasket(t *testing.T) {
+	e := testEngine()
+	near, _ := branchPair(2, 2)
+	now := noon()
+
+	c := testCourier("CR-1", nearLoc, now)
+	c.VehicleType = domain.VehicleMoto
+	c.MaxUnits = 5
+
+	cb := e.Score(testOrder(now), near, c, now)
+	assertRejected(t, cb, "vehicle_capacity")
+}
+
+// The "zero is off" backward-compat anchor: SpawnCouriers produces
+// MaxUnits==0 for every courier today, and that must remain fully
+// unconstrained -- the same basket that TestVehicleCapacityRejectsOversizedBasket
+// rejects at MaxUnits=5 must be accepted at the zero value.
+func TestVehicleCapacityZeroIsUnconstrained(t *testing.T) {
+	e := testEngine()
+	near, _ := branchPair(2, 2)
+	now := noon()
+
+	c := testCourier("CR-1", nearLoc, now) // MaxUnits left at its zero value
+	if cb := e.Score(testOrder(now), near, c, now); !cb.Feasible() {
+		t.Errorf("a courier with MaxUnits=0 must be unconstrained by basket size: %v", cb.Violations)
+	}
+}
+
+// The "near" branch sits ~850m from customer (see nearLoc/customer above) --
+// a 500m cap is tight enough to reject it.
+func TestVehicleRangeRejectsFarDestination(t *testing.T) {
+	e := testEngine()
+	near, _ := branchPair(2, 2)
+	now := noon()
+
+	c := testCourier("CR-1", nearLoc, now)
+	c.VehicleType = domain.VehicleMoto
+	c.MaxRangeM = 500
+
+	cb := e.Score(testOrder(now), near, c, now)
+	assertRejected(t, cb, "vehicle_range")
+}
+
+// The "zero is off" backward-compat anchor, same discipline as
+// TestVehicleCapacityZeroIsUnconstrained: MaxRangeM==0 (what SpawnCouriers
+// and courierAt both produce) must never reject on distance.
+func TestVehicleRangeZeroIsUnconstrained(t *testing.T) {
+	e := testEngine()
+	near, _ := branchPair(2, 2)
+	now := noon()
+
+	c := testCourier("CR-1", nearLoc, now) // MaxRangeM left at its zero value
+	if cb := e.Score(testOrder(now), near, c, now); !cb.Feasible() {
+		t.Errorf("a courier with MaxRangeM=0 must be unconstrained by distance: %v", cb.Violations)
+	}
+}
+
+func findTerm(t *testing.T, cb domain.CostBreakdown, name string) domain.CostTerm {
+	t.Helper()
+	for _, term := range cb.Terms {
+		if term.Name == name {
+			return term
+		}
+	}
+	t.Fatalf("no %q term in %+v", name, cb.Terms)
+	return domain.CostTerm{}
+}
+
+// The backward-compat anchor: MotoDistanceMultiplier's zero value must price
+// distance identically for a moto and for a van/unspecified courier at the
+// same distance -- today's behaviour, and what every regression anchor was
+// measured against.
+func TestMotoDistanceMultiplierDisabledByDefault(t *testing.T) {
+	e := testEngine()
+	near, _ := branchPair(2, 2)
+	now := noon()
+
+	van := testCourier("CR-VAN", farLoc, now)
+	moto := testCourier("CR-MOTO", farLoc, now)
+	moto.VehicleType = domain.VehicleMoto
+
+	wVan := findTerm(t, e.Score(testOrder(now), near, van, now), "courier_distance").Weight
+	wMoto := findTerm(t, e.Score(testOrder(now), near, moto, now), "courier_distance").Weight
+	if wVan != wMoto {
+		t.Errorf("courier_distance weight differs with MotoDistanceMultiplier=0: van=%.4f moto=%.4f, want equal", wVan, wMoto)
+	}
+	if wMoto != e.Weights.CourierDistM {
+		t.Errorf("moto weight = %.4f, want the plain CourierDistM (%.4f)", wMoto, e.Weights.CourierDistM)
+	}
+}
+
+// With the multiplier set, an identical trip must cost a moto strictly more
+// than a van -- this is the whole point of the field: make the assignment
+// problem actually avoid sending a moto far, rather than treating every
+// vehicle type as equally happy to ride the same distance.
+func TestMotoDistanceMultiplierPenalizesMotoDistance(t *testing.T) {
+	e := testEngine()
+	e.Weights.MotoDistanceMultiplier = 3.0
+	near, _ := branchPair(2, 2)
+	now := noon()
+
+	van := testCourier("CR-VAN", farLoc, now)
+	moto := testCourier("CR-MOTO", farLoc, now)
+	moto.VehicleType = domain.VehicleMoto
+
+	vanCB := e.Score(testOrder(now), near, van, now)
+	motoCB := e.Score(testOrder(now), near, moto, now)
+
+	vanTerm := findTerm(t, vanCB, "courier_distance")
+	motoTerm := findTerm(t, motoCB, "courier_distance")
+
+	if motoTerm.Raw != vanTerm.Raw {
+		t.Fatalf("van and moto rode different distances (%.0fm vs %.0fm); the two are not comparable", vanTerm.Raw, motoTerm.Raw)
+	}
+	if got, want := motoTerm.Weight, vanTerm.Weight*3; got != want {
+		t.Errorf("moto courier_distance weight = %.4f, want %.4f (3x the van's)", got, want)
+	}
+	if motoCB.Total <= vanCB.Total {
+		t.Errorf("moto total (%.0f) should score worse than an identical van trip (%.0f) once the multiplier is on",
+			motoCB.Total, vanCB.Total)
+	}
+}

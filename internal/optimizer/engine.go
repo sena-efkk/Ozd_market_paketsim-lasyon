@@ -75,6 +75,20 @@ func (e *Engine) Score(o domain.Order, bs BranchState, c *domain.Courier, now ti
 			o.ColdTier(), bs.Branch.Name, bs.Branch.ColdCapability))
 		return cb
 	}
+	if c.MaxUnits > 0 && o.ItemCount() > c.MaxUnits {
+		cb.Reject("vehicle_capacity", fmt.Sprintf(
+			"basket needs %d units, courier %s (%s) carries at most %d",
+			o.ItemCount(), c.ID, c.VehicleType, c.MaxUnits))
+		return cb
+	}
+	if c.MaxRangeM > 0 {
+		if d := domain.HaversineM(bs.Branch.Loc, o.Dest); d > c.MaxRangeM {
+			cb.Reject("vehicle_range", fmt.Sprintf(
+				"destination is %.1fkm from %s, courier %s (%s) only serves up to %.1fkm",
+				d/1000, bs.Branch.Name, c.ID, c.VehicleType, c.MaxRangeM/1000))
+			return cb
+		}
+	}
 	if missing := e.Stock.Missing(bs.Branch.ID, o.SKUs()); len(missing) > 0 {
 		names := make([]string, 0, len(missing))
 		for _, s := range missing[:min(3, len(missing))] {
@@ -151,7 +165,7 @@ func (e *Engine) Score(o domain.Order, bs BranchState, c *domain.Courier, now ti
 	}
 
 	dist := toBranch.DistanceM + toCustomer.DistanceM
-	cb.Add("courier_distance", "m", dist, e.Weights.CourierDistM,
+	cb.Add("courier_distance", "m", dist, e.Weights.motoAwareDistWeight(c.VehicleType),
 		fmt.Sprintf("%.1f km ridden (%.1f to branch, %.1f to customer)",
 			dist/1000, toBranch.DistanceM/1000, toCustomer.DistanceM/1000))
 

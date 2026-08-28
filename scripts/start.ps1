@@ -27,12 +27,24 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-if ($env:GOOGLE_MAPS_API_KEY -or $env:GOOGLE_MAPS_JS_KEY) {
-    Write-Host "Google anahtari bulundu -- -route google ile baslatiliyor." -ForegroundColor Green
+# Only GOOGLE_MAPS_API_KEY (the server-side Routes/Directions key) should
+# switch routing to Google -- GOOGLE_MAPS_JS_KEY is a completely different
+# credential, just for drawing the map tiles in the browser, and cannot route
+# anything. Switching on "either key is set" was a bug: someone who only ever
+# entered the JS key (the common case -- most people just want the visual
+# map, not a billed routing API) got silently pushed into -route google
+# anyway, every single routing call failed for lack of a real Routes key, and
+# the whole simulation stalled at 0 deliveries with no obvious cause.
+if ($env:GOOGLE_MAPS_API_KEY) {
+    Write-Host "Google Routes anahtari bulundu -- -route google ile baslatiliyor." -ForegroundColor Green
     & $bin -route google
 } else {
-    Write-Host "Google anahtari yok -- varsayilan (analytic) modda baslatiliyor." -ForegroundColor Yellow
-    Write-Host "Google anahtari eklemek icin once: .\scripts\setup-env.ps1" -ForegroundColor Yellow
+    Write-Host "Google Routes anahtari yok -- varsayilan (analytic) modda baslatiliyor." -ForegroundColor Yellow
+    if ($env:GOOGLE_MAPS_JS_KEY) {
+        Write-Host "(Google Maps JS anahtarin var, harita gorseli Google ile calisacak -- rota/sure hesaplamasi analytic kalacak.)" -ForegroundColor Yellow
+    } else {
+        Write-Host "Google anahtari eklemek icin once: .\scripts\setup-env.ps1" -ForegroundColor Yellow
+    }
     & $bin
 }
 

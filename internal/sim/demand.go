@@ -31,6 +31,51 @@ func DefaultDemandProfile() DemandProfile {
 
 func (p DemandProfile) At(t time.Time) float64 { return p[t.Hour()] }
 
+// Slot is one fixed daily delivery window, expressed as an offset from local
+// midnight. This is deliberately NOT a general VRPTW time window: real slot
+// times repeat identically every day, so a small fixed list is the whole
+// model -- no per-order window, no advance-planning epoch.
+type Slot struct {
+	Start time.Duration
+	End   time.Duration
+}
+
+// DefaultSlots is the company's actual daily delivery schedule: 10:00-12:30,
+// 13:00-15:30, 16:00-18:30, 19:00-22:00.
+func DefaultSlots() []Slot {
+	h, m := time.Hour, time.Minute
+	return []Slot{
+		{Start: 10 * h, End: 12*h + 30*m},
+		{Start: 13 * h, End: 15*h + 30*m},
+		{Start: 16 * h, End: 18*h + 30*m},
+		{Start: 19 * h, End: 22 * h},
+	}
+}
+
+// nextSlotEnd rounds an order's promise deadline up to the end of the next
+// fixed delivery window it still qualifies to join -- the window it falls
+// inside, or (if placed in the gap between two windows) the next one to
+// start. Falls back to a plain PromiseWindow offset when slots is empty, so
+// the feature is opt-in and every existing measured finding is unaffected.
+//
+// slots is assumed sorted by Start and non-overlapping, the same list
+// repeating every day. If now falls after the last window of the day has
+// already ended, the order rolls to the first window of the FOLLOWING day --
+// a real order can never be promised a window that has already closed.
+func nextSlotEnd(now time.Time, promiseWindow time.Duration, slots []Slot) time.Time {
+	if len(slots) == 0 {
+		return now.Add(promiseWindow)
+	}
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	since := now.Sub(midnight)
+	for _, s := range slots {
+		if since < s.End {
+			return midnight.Add(s.End)
+		}
+	}
+	return midnight.AddDate(0, 0, 1).Add(slots[0].End)
+}
+
 // Demand generates synthetic orders. All randomness that affects WHAT is
 // ordered and WHEN comes from the injected *rand.Rand, so a seed fully
 // determines the order stream and two policies can be compared on identical
@@ -57,6 +102,14 @@ type Demand struct {
 
 	// PromiseWindow is the SLA offered at order time.
 	PromiseWindow time.Duration
+
+	// Slots are the company's fixed daily delivery windows (see DefaultSlots).
+	// Nil (the zero value, and what NewDemand always sets) is off: PromiseBy
+	// falls back to the plain now+PromiseWindow offset, which is the behaviour
+	// every existing measured finding in this project was computed against.
+	// When set, PromiseBy is rounded up to the end of the next window instead
+	// -- see nextSlotEnd.
+	Slots []Slot
 
 	zoneCum []float64 // cumulative zone weights
 	skuCum  []float64 // cumulative sku popularity
@@ -128,7 +181,7 @@ func (d *Demand) OrderAt(now time.Time, dest domain.Point) domain.Order {
 		Lines:     lines,
 		Status:    domain.OrderPending,
 		PlacedAt:  now,
-		PromiseBy: now.Add(d.PromiseWindow),
+		PromiseBy: nextSlotEnd(now, d.PromiseWindow, d.Slots),
 	}
 	d.applyFlavor(&o, totalTRY)
 	return o

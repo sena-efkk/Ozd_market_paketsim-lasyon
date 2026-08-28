@@ -73,7 +73,7 @@
   .kpi.good .v{color:var(--good)} .kpi.warn .v{color:var(--warn)} .kpi.bad .v{color:var(--bad)}
 
   .row{display:flex;gap:8px;align-items:center}
-  select,input[type=number]{
+  select,input[type=number],input[type=text]{
     background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;
     padding:7px 8px;font-size:13px;width:100%;
   }
@@ -90,6 +90,21 @@
   .caveat{font-size:11px;color:var(--muted);background:var(--panel-2);border:1px dashed var(--border);
     border-radius:8px;padding:8px 10px;line-height:1.5}
   .caveat b{color:var(--warn)}
+
+  /* Address verification result -- see verifyAddress(). Google's own
+     geocoder resolved SOMETHING; the box always shows what was typed next to
+     what Google actually found, so a caught typo is visibly a correction,
+     not a silent substitution the customer never sees. */
+  .addr-result{
+    font-size:12px;line-height:1.6;background:var(--panel-2);border:1px solid var(--border);
+    border-radius:8px;padding:9px 11px;margin-top:8px;display:none;
+  }
+  .addr-result.open{display:block}
+  .addr-result.ok{border-color:var(--good)}
+  .addr-result.fail{border-color:var(--bad)}
+  .addr-result .typed{color:var(--muted)}
+  .addr-result .found{color:var(--good);font-weight:600}
+  .addr-result .fail-msg{color:var(--bad)}
 
   .legend{display:flex;flex-direction:column;gap:6px;font-size:12px}
   .legend .item{display:flex;align-items:center;gap:8px}
@@ -302,16 +317,40 @@
           <option value="greedy">Anlık Atama (Greedy)</option>
           <option value="batched">Toplu Atama (Batched)</option>
           <option value="bundled">Çok Duraklı Tur (Bundled)</option>
+          <option value="vehicle_aware">Araç Duyarlı (Vehicle Aware)</option>
         </select>
       </div>
       <div class="row" style="margin-bottom:8px">
-        <input type="number" id="courierInput" min="1" max="60" value="12" title="Kurye sayısı">
-        <button class="btn" id="restartBtn">Yeniden Başlat</button>
+        <input type="number" id="courierInput" min="1" max="60" value="12" title="Kurye sayısı (Filo Karışımı boşsa kullanılır)">
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <input type="text" id="fleetMixInput" placeholder="Filo karışımı (opsiyonel): van:4:60,moto:8:15:3"
+          title="vehicleType:count:maxUnits:maxRangeKm — boş bırakılırsa yukarıdaki homojen kurye sayısı kullanılır">
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;user-select:none">
+          <input type="checkbox" id="slotsInput" style="width:auto">
+          Sabit teslimat slotları (10-12:30 / 13-15:30 / 16-18:30 / 19-22)
+        </label>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn wide" id="restartBtn">Yeniden Başlat</button>
       </div>
       <div class="row" style="margin-bottom:8px">
         <button class="btn wide primary" id="playPauseBtn">Duraklat</button>
       </div>
       <div class="speedbar" id="speedbar"></div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">Adresle Sipariş Ekle <span class="hint-inline">(Google adres doğrulama)</span></div>
+      <div class="row" style="margin-bottom:8px">
+        <input type="text" id="addressInput" placeholder="örn. Atatürk Cad. No:5, Nilüfer/Bursa">
+      </div>
+      <div class="row">
+        <button class="btn wide" id="verifyAddressBtn">Adresi Doğrula</button>
+      </div>
+      <div class="addr-result" id="addrResult"></div>
     </div>
 
     <div class="panel-section">
@@ -466,6 +505,12 @@ function syncSpeedButtons(speed) {
 // an HTTP-referrer restriction in Cloud Console, not secrecy -- so this one
 // being visible in the page source and network tab is expected, not a leak.
 let MAP = null;
+// usingGoogle gates address verification (verifyAddress below): it needs
+// google.maps.Geocoder, which only exists once the real Google Maps script
+// has loaded -- MapLibre (the no-key fallback) has no equivalent service
+// without a second, unrelated paid API, so that path stays map-click-only
+// rather than silently pretending to validate anything.
+let usingGoogle = false;
 
 function emptyLine() { return { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: {} }; }
 function lineOf(points) {
@@ -562,6 +607,7 @@ async function bootMap() {
     try {
       await loadGoogleMapsScript(cfg.googleMapsJsKey);
       MAP = createGoogleImpl();
+      usingGoogle = true;
     } catch (e) {
       console.error('Google Maps failed to load, falling back to OpenFreeMap:', e);
       MAP = createMapLibreImpl();
@@ -570,6 +616,7 @@ async function bootMap() {
     MAP = createMapLibreImpl();
   }
   MAP.onClick(handleMapClick);
+  applyAddressVerifyAvailability();
 }
 bootMap();
 
@@ -668,6 +715,19 @@ function courierManifestHTML(c) {
   return '';
 }
 
+// vehicleBadge shows the courier's vehicle type when the running scenario
+// actually set one (FleetMix) -- empty for a homogeneous fleet, since
+// "unspecified" is a real state (see domain.VehicleUnspecified), not
+// something to paper over with a made-up default icon.
+const VEHICLE_ICONS = { moto: '🛵', van: '🚐' };
+function vehicleBadge(c) {
+  const icon = VEHICLE_ICONS[c.vehicleType];
+  if (!icon) return '';
+  const range = c.maxRangeM ? ` · azami ${(c.maxRangeM/1000).toFixed(1)}km` : '';
+  const cap = c.maxUnits ? ` · azami ${c.maxUnits} birim` : '';
+  return `<span class="plate" title="${c.vehicleType}${cap}${range}">${icon}</span>`;
+}
+
 function renderCourierList(couriers) {
   const el = document.getElementById('courierList');
   // Travelling couriers first, then idle: the ones doing something are the ones
@@ -698,7 +758,7 @@ function renderCourierList(couriers) {
       body += `<div class="meta" style="color:var(--warn)">⚠️ GPS sapması: ${Math.round(c.gpsDeviationM)}m</div>`;
     }
     return `<div class="courier-row${sel}" data-id="${c.id}">
-      <div class="top">${dot}<span class="cid">${c.id}</span>${c.plate ? `<span class="plate">${c.plate}</span>` : ''}
+      <div class="top">${dot}<span class="cid">${c.id}</span>${vehicleBadge(c)}${c.plate ? `<span class="plate">${c.plate}</span>` : ''}
       <span class="st">${COURIER_LABELS[c.state] || c.state}</span></div>
       ${body}
     </div>`;
@@ -1013,8 +1073,10 @@ function render(state) {
   document.getElementById('clock').innerHTML = `<b>${new Date(state.now).toLocaleString('tr-TR')}</b> · ${state.speed}x · ${state.policy}`;
   syncSpeedButtons(state.speed);
   if (!policySynced) {
-    // Batched/Bundled both report their window in Name(), e.g. "bundled(1m30s)".
-    const base = state.policy.startsWith('batched') ? 'batched'
+    // Batched/Bundled/VehicleAware all report parameters in Name(), e.g.
+    // "bundled(1m30s)" or "vehicle_aware(split=15,batched(1m30s))".
+    const base = state.policy.startsWith('vehicle_aware') ? 'vehicle_aware'
+      : state.policy.startsWith('batched') ? 'batched'
       : state.policy.startsWith('bundled') ? 'bundled' : state.policy;
     document.getElementById('policySelect').value = base;
     policySynced = true;
@@ -1061,6 +1123,78 @@ async function handleMapClick({ lat, lng }) {
   } catch (err) { showToast('Sipariş oluşturulamadı.'); }
 }
 
+// --- address verification -------------------------------------------------
+//
+// "Müşteri adres girerken bir iki harf yanlış bastı" -- catching that BEFORE
+// an order is created needs a real address database, which this project does
+// not invent one of (same rule as everywhere else: no calibrated data, no
+// feature). Google's own Geocoder already has exactly that database, and the
+// browser already loads the Google Maps script when a JS key is configured
+// (see bootMap) -- so this reuses it rather than adding a second geocoding
+// dependency. MapLibre's free tiles carry no equivalent service, so the
+// no-key fallback stays map-click-only (see applyAddressVerifyAvailability).
+//
+// The backend is untouched: POST /api/orders already takes a plain
+// {lat, lng} (see handleMapClick above), so a verified address just calls
+// the exact same endpoint with Google's resolved coordinate.
+let pendingGeocodedPoint = null;
+
+function applyAddressVerifyAvailability() {
+  if (usingGoogle) return;
+  const btn = document.getElementById('verifyAddressBtn');
+  const input = document.getElementById('addressInput');
+  btn.disabled = true;
+  input.disabled = true;
+  input.placeholder = 'Adres doğrulama sadece Google Maps aktifken çalışır';
+}
+
+function verifyAddress() {
+  const typed = document.getElementById('addressInput').value.trim();
+  const box = document.getElementById('addrResult');
+  if (!typed || !usingGoogle || typeof google === 'undefined') return;
+
+  pendingGeocodedPoint = null;
+  box.className = 'addr-result open';
+  box.textContent = 'Doğrulanıyor…';
+
+  new google.maps.Geocoder().geocode({ address: typed }, (results, status) => {
+    if (status !== 'OK' || !results || !results.length) {
+      box.className = 'addr-result open fail';
+      box.innerHTML = `<div class="fail-msg">⚠️ Bu adres doğrulanamadı (${escapeHtml(status)}). Yazımı kontrol et.</div>`;
+      return;
+    }
+    const r = results[0];
+    const loc = r.geometry.location;
+    pendingGeocodedPoint = { lat: loc.lat(), lng: loc.lng() };
+    // Google's own formatted_address is the canonical, corrected form -- a
+    // simple case-insensitive string compare against what was typed is
+    // enough to tell "matched as-is" from "quietly fixed something", which
+    // is the whole point of showing both lines rather than just the result.
+    const corrected = typed.toLowerCase() !== r.formatted_address.toLowerCase();
+    box.className = 'addr-result open ok';
+    box.innerHTML = `
+      <div class="typed">Yazdığın: ${escapeHtml(typed)}</div>
+      <div class="found">${corrected ? '✓ Düzeltilmiş adres: ' : '✓ Doğrulandı: '}${escapeHtml(r.formatted_address)}</div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn wide primary" id="confirmAddressOrderBtn">Bu Adresle Sipariş Oluştur</button>
+      </div>`;
+    document.getElementById('confirmAddressOrderBtn').onclick = confirmAddressOrder;
+  });
+}
+
+async function confirmAddressOrder() {
+  if (!pendingGeocodedPoint) return;
+  await handleMapClick(pendingGeocodedPoint);
+  document.getElementById('addrResult').className = 'addr-result';
+  document.getElementById('addressInput').value = '';
+  pendingGeocodedPoint = null;
+}
+
+document.getElementById('verifyAddressBtn').onclick = verifyAddress;
+document.getElementById('addressInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') verifyAddress();
+});
+
 document.getElementById('playPauseBtn').onclick = async () => {
   await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({action: playing ? 'pause' : 'play'})});
@@ -1075,6 +1209,12 @@ async function setSpeed(s) {
 document.getElementById('restartBtn').onclick = async () => {
   const policy = document.getElementById('policySelect').value;
   const couriers = parseInt(document.getElementById('courierInput').value, 10) || 12;
+  // fleetMix is optional -- empty means "ignore it, use the plain courier
+  // count above", exactly like cmd/sim's -fleet-mix default (see
+  // sim.ParseFleetMix). Sent as a plain string; the server parses and
+  // validates it the same way the CLI flag does.
+  const fleetMix = document.getElementById('fleetMixInput').value.trim();
+  const slots = document.getElementById('slotsInput').checked;
   seenOrderIds.clear();
   selectedCourier = null;
   if (MAP) {
@@ -1084,8 +1224,9 @@ document.getElementById('restartBtn').onclick = async () => {
     for (const [,rec] of realGpsMarkers) MAP.removeMarker(rec.h); realGpsMarkers.clear();
   }
   showToast('Simülasyon yeniden başlatılıyor…');
-  await fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({policy, couriers})});
+  const r = await fetch('/api/reset', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({policy, couriers, fleetMix, slots})});
+  if (!r.ok) { const e = await r.json().catch(() => ({error: 'bilinmeyen hata'})); showToast('Hata: ' + e.error); return; }
   poll();
 };
 

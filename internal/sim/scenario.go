@@ -24,12 +24,30 @@ type Config struct {
 	Couriers      int
 	OrdersPerHour float64
 	Promise       time.Duration
-	Start         time.Time
-	Hours         float64
-	BatchWindow   time.Duration
-	Tick          time.Duration
-	ShiftHours    float64
-	CourierKmh    float64
+	// Slots are fixed daily delivery windows (see DefaultSlots). Nil (the
+	// default) leaves PromiseBy as the plain Promise offset -- opt-in, so
+	// every existing measured finding is unaffected.
+	Slots       []Slot
+	Start       time.Time
+	Hours       float64
+	BatchWindow time.Duration
+	Tick        time.Duration
+	ShiftHours  float64
+	CourierKmh  float64
+
+	// FleetMix, when set, replaces Couriers/CourierKmh with an explicit
+	// heterogeneous fleet (see FleetSpec) -- e.g. a moto/van split with
+	// different per-courier capacities. Nil (the default) is what
+	// SpawnCouriers has always produced: a homogeneous fleet with no
+	// vehicle-capacity constraint, so every existing measured finding is
+	// unaffected by this field existing.
+	FleetMix []FleetSpec
+
+	// MotoDistanceMultiplier scales the distance penalty for moto candidates
+	// only (see optimizer.Weights.MotoDistanceMultiplier). Zero (the
+	// default) prices distance identically for every vehicle type, today's
+	// behaviour.
+	MotoDistanceMultiplier float64
 
 	// ColdChain caps the delivery leg for temperature-sensitive baskets. Zero
 	// disables it, which is the default: enabling it changes which candidates are
@@ -89,13 +107,44 @@ type Scenario struct {
 	Prov   metrics.Provenance
 }
 
+// largestMotoCapacity returns the largest MaxUnits among FleetMix's moto
+// entries, so VehicleAware's immediate/windowed split reflects what a moto
+// in THIS scenario can actually carry rather than a generic guess. ok is
+// false when mix names no moto at all, leaving the caller's own default in
+// place. A moto with MaxUnits==0 (unconstrained) sets the split arbitrarily
+// high: with no capacity ceiling, every basket size should try the
+// immediate path first.
+func largestMotoCapacity(mix []FleetSpec) (largest int, ok bool) {
+	const unconstrainedSplit = 1 << 30
+	for _, spec := range mix {
+		if spec.VehicleType != domain.VehicleMoto {
+			continue
+		}
+		ok = true
+		if spec.MaxUnits == 0 {
+			return unconstrainedSplit, true
+		}
+		if spec.MaxUnits > largest {
+			largest = spec.MaxUnits
+		}
+	}
+	return largest, ok
+}
+
 // NewScenario loads the seed data and wires every component.
 func NewScenario(cfg Config) (*Scenario, error) {
 	if cfg.Tick <= 0 {
 		cfg.Tick = DefaultTick
 	}
-	if cfg.Couriers <= 0 {
-		return nil, fmt.Errorf("scenario: need at least one courier, got %d", cfg.Couriers)
+	fleetSize := cfg.Couriers
+	if len(cfg.FleetMix) > 0 {
+		fleetSize = 0
+		for _, spec := range cfg.FleetMix {
+			fleetSize += spec.Count
+		}
+	}
+	if fleetSize <= 0 {
+		return nil, fmt.Errorf("scenario: need at least one courier, got %d", fleetSize)
 	}
 	if cfg.Hours <= 0 {
 		return nil, fmt.Errorf("scenario: hours must be positive, got %g", cfg.Hours)
@@ -128,6 +177,7 @@ func NewScenario(cfg Config) (*Scenario, error) {
 	stock := inventory.NewSynthetic(sd, rndStock)
 	eng := optimizer.New(cache, stock)
 	eng.ColdChain = cfg.ColdChain
+	eng.Weights.MotoDistanceMultiplier = cfg.MotoDistanceMultiplier
 
 	var pol optimizer.Policy
 	switch cfg.Policy {
@@ -153,19 +203,42 @@ func NewScenario(cfg Config) (*Scenario, error) {
 		if cfg.BatchWindow > 0 {
 			b.Window = cfg.BatchWindow
 		}
+		// See Bundled.RequireSameSlot's doc: only meaningful once PromiseBy is
+		// a rounded, shared slot end, which is exactly when Slots is set.
+		b.RequireSameSlot = len(cfg.Slots) > 0
 		pol = b
+	case "vehicle_aware":
+		va := optimizer.NewVehicleAware()
+		if cfg.BatchWindow > 0 {
+			va.Windowed.Window = cfg.BatchWindow
+		}
+		// The split between "dispatch immediately" and "wait for the window"
+		// is only meaningful relative to what a moto can actually carry --
+		// derive it from FleetMix when one names a moto, rather than leaving
+		// it at the generic DefaultVehicleAwareSplitUnits guess. A moto with
+		// MaxUnits==0 (unconstrained) means every basket size should try the
+		// immediate path first.
+		if largest, ok := largestMotoCapacity(cfg.FleetMix); ok {
+			va.SplitUnits = largest
+		}
+		pol = va
 	default:
-		return nil, fmt.Errorf("scenario: unknown policy %q (want greedy, batched or bundled)", cfg.Policy)
+		return nil, fmt.Errorf("scenario: unknown policy %q (want greedy, batched, bundled or vehicle_aware)", cfg.Policy)
 	}
 
 	clock := NewVirtual(cfg.Start, cfg.Tick)
 	world := NewWorld(sd)
 	world.SetLogger(cfg.Logger)
-	SpawnCouriers(world, cfg.Couriers,
-		cfg.Start.Add(time.Duration(cfg.ShiftHours*float64(time.Hour))), cfg.CourierKmh)
+	shiftEnd := cfg.Start.Add(time.Duration(cfg.ShiftHours * float64(time.Hour)))
+	if len(cfg.FleetMix) == 0 {
+		SpawnCouriers(world, cfg.Couriers, shiftEnd, cfg.CourierKmh)
+	} else {
+		SpawnFleet(world, cfg.FleetMix, shiftEnd)
+	}
 
 	dem := NewDemand(sd, rndDemand, cfg.OrdersPerHour, cfg.Promise)
 	dem.SetFlavor(rndFlavor)
+	dem.Slots = cfg.Slots
 	runner := NewRunner(clock, world, eng, pol, dem, cache)
 
 	return &Scenario{

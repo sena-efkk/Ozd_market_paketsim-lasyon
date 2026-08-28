@@ -173,17 +173,36 @@ func (e *Engine) ScoreTour(orders []domain.Order, bs BranchState, c *domain.Cour
 			tier = t
 		}
 		skus = append(skus, o.SKUs()...)
+		d := domain.HaversineM(bs.Branch.Loc, o.Dest)
 		if !bs.Branch.Serves(o.Dest) {
-			d := domain.HaversineM(bs.Branch.Loc, o.Dest)
 			plan.Cost.Reject("out_of_service_zone", fmt.Sprintf(
 				"%s is %.1fkm away, %s serves %.1fkm", o.ID, d/1000, bs.Branch.Name,
 				bs.Branch.ServiceRadiusM/1000))
+			return plan
+		}
+		// Same hard cutoff as Score's -- checked per stop, since a tour's
+		// courier still rides from the branch out to EACH destination's
+		// neighbourhood, not just the merged basket's weight.
+		if c.MaxRangeM > 0 && d > c.MaxRangeM {
+			plan.Cost.Reject("vehicle_range", fmt.Sprintf(
+				"%s is %.1fkm from %s, courier %s (%s) only serves up to %.1fkm",
+				o.ID, d/1000, bs.Branch.Name, c.ID, c.VehicleType, c.MaxRangeM/1000))
 			return plan
 		}
 	}
 	if e.Tours.MaxUnits > 0 && units > e.Tours.MaxUnits {
 		plan.Cost.Reject("tour_capacity", fmt.Sprintf("%d units across %d baskets exceeds the %d-unit bag capacity",
 			units, len(orders), e.Tours.MaxUnits))
+		return plan
+	}
+	// Courier-specific on top of the fleet-wide tour_capacity above: independent
+	// checks, same as cold_chain_capability below being checked at both Score
+	// and ScoreTour. A single small-capacity courier can bind well below the
+	// fleet-wide MaxUnits ceiling.
+	if c.MaxUnits > 0 && units > c.MaxUnits {
+		plan.Cost.Reject("vehicle_capacity", fmt.Sprintf(
+			"%d units across %d baskets exceeds courier %s's (%s) %d-unit capacity",
+			units, len(orders), c.ID, c.VehicleType, c.MaxUnits))
 		return plan
 	}
 	// The strictest tier in the merged basket governs: one frozen item in one of
@@ -311,7 +330,7 @@ func (e *Engine) ScoreTour(orders []domain.Order, bs BranchState, c *domain.Cour
 			fmt.Sprintf("%.0f min of promise breach across the tour", totalLate/60))
 	}
 
-	plan.Cost.Add("courier_distance", "m", plan.DistanceM, e.Weights.CourierDistM,
+	plan.Cost.Add("courier_distance", "m", plan.DistanceM, e.Weights.motoAwareDistWeight(c.VehicleType),
 		fmt.Sprintf("%.1f km ridden (%.1f to branch, %.1f delivering %d %s)",
 			plan.DistanceM/1000, toBranch.DistanceM/1000, best.distanceM/1000, len(orders), stopWord))
 

@@ -825,6 +825,17 @@ type resetRequest struct {
 	Couriers      int     `json:"couriers"`
 	Seed          int64   `json:"seed"`
 	OrdersPerHour float64 `json:"ordersPerHour"`
+
+	// FleetMix, when non-empty, replaces Couriers with an explicit
+	// heterogeneous fleet -- same "-fleet-mix" string format as cmd/sim
+	// (see sim.ParseFleetMix), e.g. "van:4:60,moto:8:15:3". Empty (the
+	// default) keeps today's homogeneous fleet.
+	FleetMix string `json:"fleetMix,omitempty"`
+
+	// Slots turns on the company's fixed daily delivery windows (see
+	// sim.DefaultSlots). False (the default) keeps today's plain
+	// now+promise offset.
+	Slots bool `json:"slots,omitempty"`
 }
 
 func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
@@ -846,6 +857,17 @@ func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
 	if req.OrdersPerHour > 0 {
 		cfg.OrdersPerHour = req.OrdersPerHour
 	}
+	if req.FleetMix != "" {
+		mix, err := sim.ParseFleetMix(req.FleetMix, cfg.CourierKmh)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		cfg.FleetMix = mix
+	}
+	if req.Slots {
+		cfg.Slots = sim.DefaultSlots()
+	}
 	if err := s.reset(cfg); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -862,6 +884,8 @@ func (s *server) handleReset(w http.ResponseWriter, r *http.Request) {
 		"couriers", cfg.Couriers,
 		"seed", cfg.Seed,
 		"ordersPerHour", cfg.OrdersPerHour,
+		"fleetMix", req.FleetMix,
+		"slots", req.Slots,
 	)
 	writeJSON(w, http.StatusOK, s.buildState())
 }
